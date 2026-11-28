@@ -1,9 +1,9 @@
 # OPNsense field report - 28 Nov 2026
 
-First run of igmpproxy-plus 1.6.0 on a real OPNsense box (26.7.10, Proxmox VM,
-Vodafone PT IPTV behind the provider HGU, three IGMPv2 set-top boxes on the LAN
-behind TP-Link Deco mesh units). Evidence is from `igmpproxy-plus -S` and the
-event log `/var/log/igmpproxy-plus-events.jsonl`.
+First run of igmpproxy-plus 1.6.0 on a real OPNsense 26.7 box (a VM, with
+provider IPTV behind the provider's router and three IGMPv2 set-top boxes on the
+LAN behind mesh Wi-Fi units). Evidence is from `igmpproxy-plus -S` and the event
+log `/var/log/igmpproxy-plus-events.jsonl`.
 
 Overall: works. Two streams forwarded, 0 upstream join failures, first packet
 20-40 ms after the upstream join.
@@ -19,15 +19,15 @@ was left. With IGMPv2 receivers the host list cannot be complete:
   group) is never heard;
 - after a proxy restart the host list starts empty, and only one box per group
   answers the next query;
-- a join report can simply be lost (Deco mesh drops IGMP).
+- a join report can simply be lost (some mesh Wi-Fi units drop IGMP).
 
 When the one box the proxy knows about zaps away, the stream is stopped for the
 other box too. It stays black until it answers the group specific query and the
 group is joined upstream again.
 
-Evidence: `-S` shows .83 and .84 both watching 239.195.5.36 and 239.0.5.1, and
-in 239.0.5.1 .84 was last heard 114.6 s ago while .83 was heard 2.3 s ago: the
-quiet box is alive but silent, which is normal IGMPv2 suppression.
+Evidence: `-S` shows two boxes both watching the same two groups, and in one of
+them box B was last heard 114.6 s ago while box A was heard 2.3 s ago: the quiet
+box is alive but silent, which is normal IGMPv2 suppression.
 
 **Fix (1.6.1):** "on" is instant only where "auto" is instant (IGMPv3 queries
 and no IGMPv1/v2 host present). Otherwise it falls back to last member queries

@@ -39,7 +39,7 @@ fixes this, and it keeps the proxy current as networks move to v3.
 6. **Docs**: README note about report suppression becomes "only with `queryversion 2`";
    config reference rows; man page `doc/igmpproxy.conf.5.in`.
 7. **Release**: bump to 1.1.0 (OpenWrt Makefile, `configure.ac`), tag `v1.1.0`, check all
-   CI jobs, test the installer upgrade and rollback on openwrt-test.
+   CI jobs, test the installer upgrade and rollback on a test router.
 
 ## Phase 2 – source-specific multicast (only if someone needs it)
 
@@ -59,5 +59,5 @@ about a week of work. Only needed for SSM channels (232/8) or source filtering.
   After 1.1.0, bump PKG_VERSION/PKG_HASH in the packages branch.
 - OPNsense: add a FreeBSD build job to `.github/workflows/release.yml` (FreeBSD VM action,
   14.x and/or 15.x to match OPNsense), produce the daemon and plugin `.pkg` files, test on
-  the OPNsense VM (Proxmox ID 100, links down), then PRs to `opnsense/ports` and
+  a test OPNsense, then PRs to `opnsense/ports` and
   `opnsense/plugins` (also opened by the user).

@@ -127,7 +127,7 @@ return view.extend({
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, _('IGMP Proxy: Events')),
 			E('div', { 'class': 'cbi-map-descr' },
-				_('History of joins, leaves, stream starts and stops, timeouts and queries, newest first. The download is the complete log as JSON Lines (one event per line), ready for scripts or an AI assistant ("why did the stream on 192.168.1.84 stop at 21:04?").')),
+				_('History of joins, leaves, stream starts and stops, timeouts and queries, newest first. The download is the complete log as JSON Lines (one event per line), ready for scripts or an AI assistant ("why did the stream on 192.168.1.50 stop at 21:04?").')),
 			this.issues,
 			toolbar,
 			this.body

@@ -18,7 +18,7 @@
 *
 *   Line format, always these keys first, then event specific ones:
 *     {"ts":"2026-11-09T21:04:05.123Z","ev":"leave","group":"239.1.1.1",
-*      "if":"br-lan","host":"192.168.1.84", ...}
+*      "if":"br-lan","host":"192.168.1.50", ...}
 */
 
 #include "igmpproxy.h"

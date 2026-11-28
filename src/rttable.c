@@ -602,7 +602,7 @@ void routeLeave(uint32_t group, int ifx, uint32_t src) {
     // channel may never have been heard (its reports were suppressed by the
     // first box's), so it is cut off and stays black until it answers the
     // group specific query and the stream is joined upstream again. Seen on
-    // Vodafone PT set-top boxes as heavy stutter and black screens. So "on"
+    // IPTV set-top boxes as heavy stutter and black screens. So "on"
     // is instant only where the host list can be complete, like "auto";
     // otherwise it falls back to last member queries and says so.
     bool v2hosts = ifQueryVersion(Dp) == 2 || (v->olderHost > now);

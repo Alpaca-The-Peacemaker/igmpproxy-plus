@@ -142,7 +142,7 @@ Remove the stock `igmpproxy` package first if it is installed. No backup is made
 - **Event history:** Services → IGMP Proxy → Events: every join, leave, stream start and stop
   (with the reason), timeout and query, with device names. **Download log** gives the complete
   history as JSON Lines, ready for a script or an AI assistant ("here is my IGMP log, why did
-  the stream on 192.168.1.84 stop at 21:04?"). Over SSH: `igmpproxy -E`. Kept in RAM (`/tmp`),
+  the stream on 192.168.1.50 stop at 21:04?"). Over SSH: `igmpproxy -E`. Kept in RAM (`/tmp`),
   about one to two days per MiB; size and location under Settings → Advanced.
 </details>
 
@@ -304,7 +304,7 @@ more than a few hours.
 
 **What does a line in the event log look like?**
 ```json
-{"ts":"2026-11-09T21:04:05.123Z","ev":"leave","group":"239.1.1.1","if":"br-lan","host":"192.168.1.84","action":"keeps","others":1,"untracked":false,"mode":"off","compat_v2":true,"check_ms":0}
+{"ts":"2026-11-09T21:04:05.123Z","ev":"leave","group":"239.1.1.1","if":"br-lan","host":"192.168.1.50","action":"keeps","others":1,"untracked":false,"mode":"off","compat_v2":true,"check_ms":0}
 ```
 `ev` is one of `start`, `join`, `report`, `leave`, `leave_answered`, `forward_start`,
 `forward_stop` (with `reason`: `fast_leave`, `no_answer` or `timeout`), `host_timeout`,

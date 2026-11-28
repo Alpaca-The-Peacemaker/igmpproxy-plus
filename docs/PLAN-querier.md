@@ -171,8 +171,8 @@ Not in this plan (only if users ask): IGMPv3 source filtering, MLD / IPv6.
 - Defaults must not change behaviour: no `querier` interface and election off = 1.5.1.
 - Never reintroduce the "heard within one query cycle" cut (see compat-test MUTED_CASE).
 - Patch files through script files, not shell heredocs (Git Bash eats backslashes).
-- Build and test on CT 107 (start it in Proxmox if stopped); do not test on the production
-  router. Release as 1.6.0 only after all suites pass.
+- Build and test on a separate build machine in network namespaces; never test on a
+  router in use. Release as 1.6.0 only after all suites pass.
 
 ## Order of work
 
