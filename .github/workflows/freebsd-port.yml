@@ -26,13 +26,16 @@ jobs:
             pkg install -y git autoconf automake portlint
             git clone -q --depth 1 --filter=blob:none --sparse https://git.freebsd.org/ports.git /usr/ports
             cd /usr/ports
-            git sparse-checkout set --no-cone /Mk /Templates /Keywords /net/Makefile /Makefile
+            git sparse-checkout set --no-cone /Mk /Templates /Keywords /net/Makefile /Makefile /ports-mgmt/portlint
             mkdir -p net
             cp -R "$GITHUB_WORKSPACE/opnsense/port/net/igmpproxy-plus" net/
             git add --sparse net/igmpproxy-plus
             echo DEVELOPER=yes >> /etc/make.conf
             cd net/igmpproxy-plus
-            portlint -AC
+            # portlint from the ports tree: the 2.27.0 package reports a
+            # false "USES placed in the DEPENDS section" (fixed in 2.27.2)
+            perl /usr/ports/ports-mgmt/portlint/src/portlint.pl -V
+            perl /usr/ports/ports-mgmt/portlint/src/portlint.pl -AC
             make BATCH=yes DISABLE_VULNERABILITIES=yes stage
             make BATCH=yes check-plist
             make BATCH=yes package
