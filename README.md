@@ -17,7 +17,7 @@ the stream when a device wants it, and should stop it when no device needs it an
 homes that means IPTV.
 
 igmpproxy-plus is a drop-in replacement for the standard `igmpproxy` on **OpenWrt** and
-**OPNsense** (beta) that does this job much faster and gives you control over it:
+**OPNsense** that does this job much faster and gives you control over it:
 
 - **Channels stop within 0 to 2 seconds** after a channel change, instead of about 20 seconds.
 - **Fewer streams at once** on your Wi-Fi, switch and internet line while you zap.
@@ -48,24 +48,43 @@ igmpproxy itself stays exactly as it is.
 
 All credit for the foundation goes to the igmpproxy authors, see [Credits](#credits).
 
-## Install on OpenWrt
+## Install
 
-Works on **OpenWrt 24.10 and 25.12**. Prebuilt for x86_64, aarch64 (cortex-a53, cortex-a72,
-generic), arm (cortex-a7, cortex-a9, cortex-a15), mips_24kc and mipsel_24kc, which covers most
-current routers.
+Pick your router, open a shell on it, and paste **one line**. The installer backs up your
+current setup first, keeps your settings, and **rolls back on its own** if anything goes wrong.
 
-### 1. Install (backs up automatically)
+| | **OpenWrt** | **OPNsense** |
+|---|---|---|
+| Versions | 24.10 and 25.12 | 25.7, 26.1 and 26.7 |
+| Hardware | x86_64, aarch64, arm, mips, mipsel (most current routers) | amd64 |
+| Replaces | the stock `igmpproxy` package | the stock **IGMP Proxy** plugin |
+| Web pages afterwards | Services → **IGMP Proxy** | Services → **IGMP Proxy Plus** |
+| Install | [one line ↓](#openwrt) | [one line ↓](#opnsense) |
 
-Log in to your router over SSH and paste:
+Your TVs may pause for a second or two while the proxy restarts.
+
+### OpenWrt
+
+**1. Install.** Log in to the router over SSH and paste:
 
 ```sh
 command -v curl >/dev/null || { if command -v apk >/dev/null; then apk update && apk add curl; else opkg update && opkg install curl; fi; }; curl -fsSL -o /tmp/install.sh https://github.com/Alpaca-The-Peacemaker/igmpproxy-plus/releases/latest/download/install.sh && sh /tmp/install.sh
 ```
 
-The first part installs `curl` if your router doesn't have it yet (OpenWrt's built-in `wget`
-stalls on github.com, see below). The installer then uses curl for every download.
+**2. Open the pages.** LuCI → Services → **IGMP Proxy** (press Ctrl+F5 once so the browser loads
+the new pages).
 
-What it does, step by step:
+**Later:**
+
+| To | Run |
+|---|---|
+| Upgrade to the newest version | `igmpproxy-plus-install` |
+| Undo the last install or upgrade | `igmpproxy-plus-install rollback` |
+| Go back to stock igmpproxy for good | `igmpproxy-plus-install uninstall` |
+| See what is installed and the saved backup | `igmpproxy-plus-install status` |
+
+<details>
+<summary><b>What the installer does</b></summary>
 
 1. Detects your OpenWrt version and CPU type and downloads the matching packages.
 2. **Saves a backup** to `/etc/igmpproxy-plus-backup/`: your `/etc/config/igmpproxy`, the
@@ -74,78 +93,87 @@ What it does, step by step:
 4. Keeps your settings, restarts the proxy and checks that it runs.
 5. **If anything fails, it rolls back on its own.**
 
-Your TV may stutter for a second while the proxy restarts. You can read the script before
-running it: [openwrt/install.sh](openwrt/install.sh).
+You can read the script before running it: [openwrt/install.sh](openwrt/install.sh). For a full
+router backup as well, run `sysupgrade -b /tmp/router-backup.tar.gz` first and copy that file to
+your computer; restore it with `sysupgrade -r /tmp/router-backup.tar.gz` and a reboot.
+</details>
 
-> **Why curl?** OpenWrt's built-in `wget` (uclient-fetch) stalls on github.com since
-> November 2026: the connection and the encryption work, but `wget` never reads the answer and
-> reports "Connection timed out". curl does not have this problem. Installers from before 1.5.1
-> only know `wget`; start the current one with curl once (the command above) and
-> `igmpproxy-plus-install` uses curl from then on.
+<details>
+<summary><b>Why the command installs curl</b></summary>
 
-> **Want a full router backup too?** Before installing, run
-> `sysupgrade -b /tmp/router-backup.tar.gz` and copy that file to your computer. It contains
-> your whole router configuration.
+OpenWrt's built-in `wget` (uclient-fetch) stalls on github.com since November 2026: the
+connection and the encryption work, but `wget` never reads the answer and reports "Connection
+timed out". curl does not have this problem, so the command installs it when it is missing, and
+the installer uses it for every download. Installers from before 1.5.1 only know `wget`: run the
+command above once and `igmpproxy-plus-install` uses curl from then on.
+</details>
 
-### 2. Restore the previous version
+<details>
+<summary><b>Install without the script</b></summary>
 
-```sh
-igmpproxy-plus-install rollback
-```
-
-This puts back exactly what you had before the last install or upgrade (stock igmpproxy or the
-previous igmpproxy-plus) and your previous `/etc/config/igmpproxy`.
-
-To go back to stock igmpproxy permanently:
+Download the two packages for your version and CPU from the
+[latest release](https://github.com/Alpaca-The-Peacemaker/igmpproxy-plus/releases/latest), copy
+them to `/tmp` on the router (from Windows: `scp -O <file> root@192.168.1.1:/tmp/`), then:
 
 ```sh
-igmpproxy-plus-install uninstall
+# OpenWrt 25.12 (example for x86_64)
+apk add --allow-untrusted /tmp/igmpproxy-plus-25.12-x86_64.apk /tmp/luci-app-igmpproxy-plus-25.12.apk
+# OpenWrt 24.10 (example for aarch64_cortex-a53)
+opkg install /tmp/igmpproxy-plus-24.10-aarch64_cortex-a53.ipk /tmp/luci-app-igmpproxy-plus-24.10.ipk
 ```
 
-To restore the optional full router backup: `sysupgrade -r /tmp/router-backup.tar.gz`, then
-reboot.
+Remove the stock `igmpproxy` package first if it is installed. No backup is made this way.
+</details>
 
-### 3. Use it
+<details>
+<summary><b>What you get in the web interface</b></summary>
 
-- **Settings:** LuCI → Services → IGMP Proxy → Settings
-- **Live status:** LuCI → Services → IGMP Proxy → Status, or `igmpproxy -S` over SSH. Shows
-  each stream's bit rate and each device's bandwidth, and warns about problems found in the
-  event log. **Refresh groups** asks every device to report what it receives right now
-  (`igmpproxy -Q`).
+- **Settings:** LuCI → Services → IGMP Proxy → Settings.
+- **Live status:** who is watching which channel, each stream's bit rate and each device's
+  bandwidth, problems found in the event log. **Refresh groups** asks every device to report
+  what it receives right now. Over SSH: `igmpproxy -S` (and `igmpproxy -Q` to refresh).
 - **Channel names:** Settings → Channel names. Load or paste your provider's channel list (M3U
   with rtp://, udp:// or udpxy links, or lines like `239.1.1.1 RTP 1`) and the pages show
   "RTP 1" instead of 239.1.1.1. Providers rarely publish these lists; users keep them up to date
   in forums. Stored in `/etc/igmpproxy-channels.m3u`, kept across upgrades.
-- **Problem detection:** the Status and Events pages read the event log and point out, in plain
-  words, streams that stopped while a device still wanted them (a black screen) and devices
-  whose reports get lost.
-- **Event history:** LuCI → Services → IGMP Proxy → Events: every join, leave, stream start
-  and stop (with the reason), timeout and query, with device names. **Download log** gives the
-  complete history as JSON Lines, one event per line, ready for a script or an AI assistant
-  ("here is my IGMP log, why did the stream on 192.168.1.84 stop at 21:04?"). Over SSH:
-  `igmpproxy -E`. Kept in RAM (`/tmp`), about one to two days per MiB; size and location are
-  under Settings → Advanced.
-- **Upgrade later:** `igmpproxy-plus-install` (backs up first, like the first install)
-- **Check versions and the saved backup:** `igmpproxy-plus-install status`
+- **Problem detection:** streams that stopped while a device still wanted them (a black
+  screen), devices whose reports get lost, channels that start slowly, streams the provider
+  stopped sending.
+- **Event history:** Services → IGMP Proxy → Events: every join, leave, stream start and stop
+  (with the reason), timeout and query, with device names. **Download log** gives the complete
+  history as JSON Lines, ready for a script or an AI assistant ("here is my IGMP log, why did
+  the stream on 192.168.1.84 stop at 21:04?"). Over SSH: `igmpproxy -E`. Kept in RAM (`/tmp`),
+  about one to two days per MiB; size and location under Settings → Advanced.
+</details>
 
-## Install on OPNsense
+### OPNsense
 
-> **Beta:** the OPNsense packages build and pass their checks, but have not yet been tested on
-> a real OPNsense box. Try it on a test system first, and keep the rollback command handy.
-
-Works on **OPNsense 26.7** (FreeBSD 15) and **25.7 / 26.1** (FreeBSD 14), amd64.
-
-### 1. Install (backs up automatically)
-
-Open a shell on OPNsense (SSH, or the console menu option 8) and paste:
+**1. Install.** Open a shell on OPNsense (SSH, or option 8 in the console menu) and paste:
 
 ```sh
 fetch -o /tmp/install-opnsense.sh https://github.com/Alpaca-The-Peacemaker/igmpproxy-plus/releases/latest/download/install-opnsense.sh && sh /tmp/install-opnsense.sh
 ```
 
-What it does, step by step:
+**2. Open the pages.** Services → **IGMP Proxy Plus** → Settings, Status and Events. Your stock
+IGMP Proxy interfaces are imported automatically.
 
-1. Downloads the packages for your OPNsense version.
+**3. Check the firewall.** As with the stock plugin, your rules must allow IGMP and the multicast
+traffic, with "allow options" enabled on the rule.
+
+**Later:**
+
+| To | Run |
+|---|---|
+| Upgrade to the newest version | `igmpproxy-plus-install` |
+| Undo the last install or upgrade | `igmpproxy-plus-install rollback` |
+| Go back to the stock IGMP Proxy plugin for good | `igmpproxy-plus-install uninstall` |
+| See what is installed and the saved backup | `igmpproxy-plus-install status` |
+| Live status over SSH | `igmpproxy-plus -S` |
+
+<details>
+<summary><b>What the installer does</b></summary>
+
+1. Downloads the packages for your OPNsense version (FreeBSD 14 or 15).
 2. **Saves a backup** to `/conf/igmpproxy-plus-backup/`: a copy of `/conf/config.xml` and which
    IGMP proxy packages were installed.
 3. Replaces the stock **IGMP Proxy** plugin (`os-igmp-proxy`) with **IGMP Proxy Plus**.
@@ -154,29 +182,24 @@ What it does, step by step:
 5. Starts the proxy and checks that it runs. **If anything fails, it rolls back on its own.**
 
 OPNsense also keeps every configuration change itself, under **System → Configuration →
-History**.
+History**. You can read the script before running it:
+[opnsense/install.sh](opnsense/install.sh).
+</details>
 
-### 2. Restore the previous version
+<details>
+<summary><b>Install without the script</b></summary>
+
+Download `igmpproxy-plus-FreeBSD-15-amd64.pkg` (OPNsense 26.7) or
+`igmpproxy-plus-FreeBSD-14-amd64.pkg` (25.7 / 26.1) and `os-igmp-proxy-plus.pkg` from the
+[latest release](https://github.com/Alpaca-The-Peacemaker/igmpproxy-plus/releases/latest) to
+`/tmp`, remove the stock plugin (System → Firmware → Plugins → os-igmp-proxy), then:
 
 ```sh
-igmpproxy-plus-install rollback
+pkg add /tmp/igmpproxy-plus-FreeBSD-15-amd64.pkg && pkg add /tmp/os-igmp-proxy-plus.pkg
 ```
 
-This puts back what you had before the last install or upgrade: the stock IGMP Proxy plugin
-(which finds its old settings again) or the previous IGMP Proxy Plus. To go back to the stock
-plugin permanently:
-
-```sh
-igmpproxy-plus-install uninstall
-```
-
-### 3. Use it
-
-- **Settings and live status:** Services → IGMP Proxy Plus
-- **Upgrade later:** `igmpproxy-plus-install`
-- **Check versions and the saved backup:** `igmpproxy-plus-install status`
-- As with the stock plugin, your firewall rules must allow IGMP and the multicast traffic
-  (with "allow options" enabled on the rule).
+No backup is made and your stock settings are not imported this way.
+</details>
 
 ## Recommended settings
 
