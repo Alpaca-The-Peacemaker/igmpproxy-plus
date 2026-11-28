@@ -1,6 +1,6 @@
 PORTNAME=	igmpproxy-plus
 DISTVERSIONPREFIX=	v
-DISTVERSION=	1.2.4
+DISTVERSION=	1.6.2
 CATEGORIES=	net
 
 MAINTAINER=	8hx8dfdss2@privaterelay.appleid.com

@@ -1,3 +1,6 @@
 igmpproxy fork with per interface fast leave (off/on/auto), configurable
-last member query interval and count, querier timers, upstream leave
-delay, exact host tracking and a JSON status socket (igmpproxy-plus -S).
+last member query interval and count, querier timers, IGMPv3 queries with
+IGMPv1/v2 host compatibility, exact host tracking, a query-only (querier)
+interface role with optional querier election, limits against IGMP report
+floods, an event log (JSON Lines) and a JSON status socket
+(igmpproxy-plus -S).
