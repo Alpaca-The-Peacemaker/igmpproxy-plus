@@ -186,6 +186,14 @@ static void sendJoinLeaveUpstream(struct RouteTable* route, int join) {
                 route->joinedAt = now_ms();
                 route->startDelay = -1;
                 eventLog("upstream_join", route->group, upstrIf, 0, NULL);
+                // Already flowing (seen before this join, e.g. right after a
+                // restart while the provider was still sending): no upcall
+                // will follow, so record it now instead of leaving -1.
+                if (route->originAddrs[0]) {
+                    route->startDelay = 0;
+                    eventLog("first_packet", route->group, upstrIf, route->originAddrs[0],
+                             "\"delay_ms\":0,\"already_flowing\":true");
+                }
             } else {
                 failed = 1;
                 upstreamJoinFailures++;
@@ -507,10 +515,21 @@ void routeLeave(uint32_t group, int ifx, uint32_t src) {
     // IGMPv3 queries and no IGMPv1/v2 host present. With IGMPv2 (queried or
     // compatibility mode) hosts suppress each other's reports, so the list
     // may miss members and auto behaves like off (group specific queries).
+    // "on" used to stop instantly whenever no other host was tracked. With
+    // IGMPv1/v2 receivers that is unsafe: a second box watching the same
+    // channel may never have been heard (its reports were suppressed by the
+    // first box's), so it is cut off and stays black until it answers the
+    // group specific query and the stream is joined upstream again. Seen on
+    // Vodafone PT set-top boxes as heavy stutter and black screens. So "on"
+    // is instant only where the host list can be complete, like "auto";
+    // otherwise it falls back to last member queries and says so.
+    bool v2hosts = ifQueryVersion(Dp) == 2 || (v->olderHost > now);
+    bool onUnsafe = (mode == FASTLEAVE_ON) && v2hosts;
     drop = !others && !v->overflow &&
-           ((mode == FASTLEAVE_ON) ||
-            (mode == FASTLEAVE_AUTO &&
-             ifQueryVersion(Dp) != 2 && !(v->olderHost > now)));
+           (mode == FASTLEAVE_ON || mode == FASTLEAVE_AUTO) && !v2hosts;
+    if (onUnsafe && !others)
+        eventLog("fastleave_downgraded", group, Dp, src,
+                 "\"mode\":\"on\",\"reason\":\"igmpv2_hosts\",\"check_ms\":%u", lmqi * lmqc);
 
     eventLog("leave", group, Dp, src,
              "\"action\":\"%s\",\"others\":%u,\"untracked\":%s,\"mode\":\"%s\",\"compat_v2\":%s,\"check_ms\":%u",

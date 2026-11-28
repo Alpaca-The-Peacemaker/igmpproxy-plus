@@ -26,13 +26,16 @@ from nstest import GROUP, PORT, RECV, SENDER, Proc, ns, pkt_times, setup, teardo
 SOCK = "/var/run/igmpproxy.sock"
 
 
-def scenario(binary, qv, mode, hosts, leaver, silent=(), lost=(), extra="", hold=3, post=5):
+def scenario(binary, qv, mode, hosts, leaver, silent=(), lost=(), extra="", hold=3, post=5, unheard=()):
     """hosts: {1: ver, ...}; leaver: receiver that leaves (or None);
     silent: receivers that never see IGMP queries, so never answer them;
     lost: receivers that go mute right after joining, like a box that loses
     power without sending a leave; extra: global config lines;
     hold: seconds to wait between the joins and the leave;
-    post: seconds to watch after the leave."""
+    post: seconds to watch after the leave;
+    unheard: receivers whose join report is lost (or suppressed, or sent
+    before a proxy restart), so the proxy has never heard of them but they
+    still answer queries."""
     tmp = tempfile.mkdtemp(prefix="compat-")
     conf = os.path.join(tmp, "igmpproxy.conf")
     with open(conf, "w") as f:
@@ -58,9 +61,13 @@ def scenario(binary, qv, mode, hosts, leaver, silent=(), lost=(), extra="", hold
         # The leaver joins last: in IGMPv2 only the host that reported last
         # sends a leave, so this is the case where a leave really arrives.
         for i in sorted(hosts, key=lambda h: h == leaver):
+            if i in unheard:
+                ns(f"rx{i}", "iptables -A OUTPUT -p igmp -j DROP")
             rx[i] = Proc(f"nsenter --net=/run/netns/rx{i} python3 -u -c '{RECV}' compat-recv", os.path.join(tmp, f"r{i}.log"))
             procs.append(rx[i])
             time.sleep(1.5)       # staggered, so v2 report suppression cannot hide anyone
+            if i in unheard:
+                ns(f"rx{i}", "iptables -D OUTPUT -p igmp -j DROP")
             if i in lost:
                 ns(f"rx{i}", "iptables -A OUTPUT -p igmp -j DROP")
         time.sleep(hold)
@@ -128,6 +135,10 @@ LONG_CASE = ("2x v2 long, one leaves", {1: 2, 2: 2}, 2, (), (), SHORT, 12, 5)
 MUTED_CASE = ("v2 muted stays, other leaves", {1: 2, 2: 2}, 1, (), (2,),
               SHORT + "robustness 3\n", 12, 17)
 GMI_S = 13
+# A box the proxy never heard (join lost, suppressed, or made before a proxy
+# restart) watches the same channel as the box that leaves. Fast leave "on"
+# used to cut it off: black screen until the stream was joined again.
+UNHEARD_CASE = ("v2 unheard stays", {1: 2, 2: 2}, 1, (), (), "", 3, 5, (2,))
 
 
 def expect(qv, mode, name, hosts, leaver, r):
@@ -160,13 +171,14 @@ def main():
     print(f"{'query':6} {'mode':5} {'case':20} {'compat':7} {'stop':>6} {'stayer gap':>10}  result")
     for qv in (3, 2):
         for mode in ("off", "on", "auto"):
-            for case in CASES + [LONG_CASE, MUTED_CASE]:
+            for case in CASES + [LONG_CASE, MUTED_CASE, UNHEARD_CASE]:
                 name, hosts, leaver, silent = case[:4]
-                lost, extra, hold, post = case[4:] if len(case) > 4 else ((), "", 3, 5)
+                lost, extra, hold, post = case[4:8] if len(case) > 4 else ((), "", 3, 5)
+                unheard = case[8] if len(case) > 8 else ()
                 only = os.environ.get("COMPAT_ONLY")
                 if only and only not in name:
                     continue
-                r = scenario(binary, qv, mode, hosts, leaver, silent, lost, extra, hold, post)
+                r = scenario(binary, qv, mode, hosts, leaver, silent, lost, extra, hold, post, unheard)
                 if lost:
                     r["_muted"] = True
                 probs = expect(qv, mode, name, hosts, leaver, r)

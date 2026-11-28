@@ -54,7 +54,7 @@ static const char Usage[] =
 "   -d   Run in debug mode. Output all messages on stderr. Implies -n.\n"
 "   -v   Be verbose. Give twice to see even debug messages.\n"
 "   -t   Check the configuration file and exit.\n"
-"   -S   Print the live group table as JSON (default socket /var/run/igmpproxy.sock).\n"
+"   -S   Print the live group table as JSON (default: /var/run/igmpproxy.sock, then /var/run/igmpproxy-plus.sock).\n"
 "   -E   Print the event log: joins, leaves, timeouts, queries (JSON Lines).\n"
 "   -Q   Send a general query now, so every member reports again.\n"
 "\n"
@@ -137,7 +137,25 @@ int main( int ArgCn, char *ArgVc[] ) {
     }
 
     if (ClientCmd) {
-        exit(controlClient(optind < ArgCn ? ArgVc[optind] : "/var/run/igmpproxy.sock", ClientCmd));
+        const char *sock = NULL;
+        if (optind < ArgCn) {
+            sock = ArgVc[optind];
+        } else {
+            // No socket given: try the stock name, then the name the OPNsense
+            // plugin (and side-by-side installs) use, so -S works out of the box.
+            static const char *defaults[] = { "/var/run/igmpproxy.sock",
+                                              "/var/run/igmpproxy-plus.sock", NULL };
+            int i;
+            for (i = 0; defaults[i]; i++) {
+                if (access(defaults[i], F_OK) == 0) {
+                    sock = defaults[i];
+                    break;
+                }
+            }
+            if (!sock)
+                sock = defaults[0];
+        }
+        exit(controlClient(sock, ClientCmd));
     }
 
     if (optind != ArgCn - 1) {
