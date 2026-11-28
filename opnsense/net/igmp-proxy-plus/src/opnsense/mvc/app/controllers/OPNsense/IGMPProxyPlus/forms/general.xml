@@ -93,6 +93,18 @@
         <help>Hosts tracked per group per interface. Above it, auto fast leave falls back to the RFC check.</help>
     </field>
     <field>
+        <id>igmpproxyplus.general.max_groups</id>
+        <label>Group limit</label>
+        <type>text</type>
+        <help>Groups the proxy keeps track of, over all networks. Protects the router&apos;s memory against a device that floods IGMP reports; new groups are refused while the table is full.</help>
+    </field>
+    <field>
+        <id>igmpproxyplus.general.max_groups_per_host</id>
+        <label>Groups per device</label>
+        <type>text</type>
+        <help>Groups one device may join on one network (0 = no limit). Keeps a single misbehaving device from requesting hundreds of TV channels and filling your internet line. A set-top box needs a handful; raise it for devices that really receive many streams.</help>
+    </field>
+    <field>
         <id>igmpproxyplus.general.proxy_ssdp</id>
         <label>Proxy SSDP (239.255.255.250)</label>
         <type>checkbox</type>

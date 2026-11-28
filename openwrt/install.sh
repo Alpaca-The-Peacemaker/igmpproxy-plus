@@ -115,6 +115,29 @@ fetch() {
 	return 1
 }
 
+# sha256 of a file (busybox sha256sum on OpenWrt)
+sum_of() { sha256sum "$1" | cut -d' ' -f1; }
+
+# verify <base-url> <file>... : compare the downloads with the release's
+# SHA256SUMS. Returns 1 on a mismatch, 2 when the release has no SHA256SUMS.
+# This catches corrupted or altered downloads; it cannot help if the
+# release itself was replaced, since SHA256SUMS comes from the same place.
+verify() {
+	base=$1
+	shift
+	rm -f "$TMP/SHA256SUMS"
+	fetch "$base" SHA256SUMS || return 2
+	for f in "$@"; do
+		want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUMS")
+		got=$(sum_of "$TMP/$f")
+		if [ -z "$want" ] || [ "$want" != "$got" ]; then
+			say "checksum mismatch for $f (expected ${want:-no entry}, got $got)"
+			return 1
+		fi
+	done
+	say "checksums verified"
+}
+
 # a package download failed: missing package, or no download at all?
 download_failed() {
 	if fetch "$URL" SHA256SUMS; then
@@ -183,7 +206,15 @@ do_rollback() {
 		pkg=igmpproxy-plus-$SERIES-$ARCH.$EXT
 		luci=luci-app-igmpproxy-plus-$SERIES.$EXT
 		if fetch "$RELEASES/download/$tag" "$pkg" && fetch "$RELEASES/download/$tag" "$luci"; then
-			pkg_add_files "$TMP/$pkg" "$TMP/$luci" || INCOMPLETE=1
+			vrc=0
+			verify "$RELEASES/download/$tag" "$pkg" "$luci" || vrc=$?
+			if [ "$vrc" = 1 ]; then
+				say "release $tag failed the checksum check: the installed version stays, only the config is restored"
+				INCOMPLETE=1
+			else
+				[ "$vrc" = 2 ] && say "release $tag has no SHA256SUMS (older release): installing without a checksum check"
+				pkg_add_files "$TMP/$pkg" "$TMP/$luci" || INCOMPLETE=1
+			fi
 		else
 			say "could not download release $tag: the installed version stays, only the config is restored"
 			INCOMPLETE=1
@@ -251,6 +282,12 @@ do_install() {
 	fetch "$URL" "$PKG" || download_failed "$PKG"
 	say "downloading $LUCI"
 	fetch "$URL" "$LUCI" || download_failed "$LUCI"
+	vrc=0
+	verify "$URL" "$PKG" "$LUCI" || vrc=$?
+	case "$vrc" in
+		1) rm -rf "$TMP"; die "the downloaded packages do not match the release checksums (corrupted or altered download). Nothing was changed." ;;
+		2) die "could not download SHA256SUMS to check the packages. Nothing was changed." ;;
+	esac
 
 	save_backup
 

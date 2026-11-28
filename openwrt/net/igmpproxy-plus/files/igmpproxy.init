@@ -62,6 +62,8 @@ igmp_header() {
 	emit_opt "$s" last_member_count lastmembercount
 	emit_opt "$s" upstream_leave_delay upstreamleavedelay ms
 	emit_opt "$s" host_limit hostlimit
+	emit_opt "$s" max_groups maxgroups
+	emit_opt "$s" max_groups_per_host maxgroupsperhost
 	emit_opt "$s" query_version queryversion
 	emit_opt "$s" stall_timeout stalltimeout s
 

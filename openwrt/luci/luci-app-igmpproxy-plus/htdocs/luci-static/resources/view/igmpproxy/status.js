@@ -3,7 +3,6 @@
 'require fs';
 'require poll';
 'require ui';
-'require uci';
 'require igmpproxy.common as common';
 
 /* Local discovery groups, shown under "Other" rather than as streams. */
@@ -34,9 +33,9 @@ function fetchStatus() {
 }
 
 /*
- * Read-only checks with advice: multicast snooping on the bridges the
- * streams go to, and Wi-Fi networks on them with multicast-to-unicast
- * switched off. Nothing is changed from here.
+ * Read-only check with advice: multicast snooping on the bridges the
+ * streams go to. Nothing is changed from here, and no configuration with
+ * secrets (Wi-Fi keys) is read.
  */
 function fetchChecks(st) {
 	var nets = common.networksOf(st);
@@ -48,15 +47,6 @@ function fetchChecks(st) {
 		snoop.forEach(function(s) {
 			if (s.snooping === '0')
 				advice.push(_('Multicast snooping is off on the bridge %s: every stream goes to every port and every Wi-Fi client on it. Switch it on under Network > Interfaces > Devices > %s > Bridge port specific options ("Enable IGMP snooping"), or run: uci set network.<device section>.igmp_snooping=1; uci commit network; service network reload. With snooping on, OpenWrt also delivers streams to Wi-Fi clients one by one, which Wi-Fi handles much better.').format(s.dev, s.dev));
-		});
-		var down = uci.sections('igmpproxy', 'phyint').filter(function(p) {
-			return p.direction == 'downstream' || p.direction == 'querier';
-		}).map(function(p) { return p.network; });
-		uci.sections('wireless', 'wifi-iface').forEach(function(w) {
-			var wn = L.toArray(w.network);
-			var shared = wn.filter(function(n) { return down.indexOf(n) >= 0; });
-			if (shared.length && w.multicast_to_unicast == '0')
-				advice.push(_('Wi-Fi network "%s" on %s has multicast-to-unicast switched off: TV streams over this Wi-Fi will break up. Remove the option: uci delete wireless.%s.multicast_to_unicast; uci commit wireless; wifi').format(w.ssid || w['.name'], shared.join(', '), w['.name']));
 		});
 		return advice;
 	});
@@ -354,8 +344,7 @@ function querierBlock(i, names, channels) {
 return view.extend({
 	load: function() {
 		return Promise.all([
-			fetchStatus(), common.fetchNames(), common.loadChannels(), common.fetchEvents(),
-			L.resolveDefault(uci.load('igmpproxy'), null), L.resolveDefault(uci.load('wireless'), null)
+			fetchStatus(), common.fetchNames(), common.loadChannels(), common.fetchEvents()
 		]).then(function(data) {
 			return L.resolveDefault(fetchChecks(data[0]), []).then(function(advice) {
 				data.push(advice);
@@ -365,7 +354,7 @@ return view.extend({
 	},
 
 	render: function(data) {
-		var st = data[0], names = data[1], channels = data[2], advice = data[6];
+		var st = data[0], names = data[1], channels = data[2], advice = data[4];
 		var issues = common.analyze(data[3].events || [], names, channels, ISSUE_HOURS);
 		var container = E('div', { 'id': 'igmpproxy-status' }, render(st, names, channels, rates(st), issues, advice));
 

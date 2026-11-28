@@ -205,6 +205,16 @@ return baseclass.extend({
 					}
 				}
 			}
+			else if (e.ev == 'device_limit') {
+				issues.push({ level: 'warn', ts: e.ts, text:
+					_('%s asked for more than %d groups and was refused (Settings > Advanced > Groups per device): a misbehaving device, or one that really needs a higher limit').format(
+						dev(e.host), e.limit) });
+			}
+			else if (e.ev == 'group_limit') {
+				issues.push({ level: 'warn', ts: e.ts, text:
+					_('The group limit (%d) was reached and new groups were refused, the last request from %s: possibly a device flooding IGMP reports').format(
+						e.limit, dev(e.host)) });
+			}
 			else if (e.ev == 'stream_stalled') {
 				issues.push({ level: 'warn', ts: e.ts, text:
 					_('%s: no data from the provider for %d s while devices were receiving it (the cause is upstream: provider, modem or cable)').format(

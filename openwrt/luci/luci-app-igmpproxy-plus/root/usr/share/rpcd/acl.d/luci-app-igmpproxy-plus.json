@@ -26,8 +26,6 @@
 			},
 			"uci": [
 				"igmpproxy",
-				"wireless",
-				"network",
 				"firewall"
 			]
 		},

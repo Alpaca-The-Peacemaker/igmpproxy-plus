@@ -63,6 +63,10 @@ function describe(e, names) {
 		return _('%s left; fast leave "on" checks first (%s) because IGMPv2 devices may watch without being heard').format(dev, secs(e.check_ms));
 	case 'upstream_leave':
 		return _('Left the stream at the provider');
+	case 'group_limit':
+		return _('Group limit (%d) reached: %d request(s) refused in 10 s, the last from %s').format(e.limit, e.refused, dev);
+	case 'device_limit':
+		return _('%s asked for more than %d groups: %d request(s) refused in 10 s').format(dev, e.limit, e.refused);
 	case 'upstream_join_failed':
 		return _('Could not request the stream from the provider (%s); retrying').format(e.error);
 	case 'query':
@@ -75,10 +79,10 @@ function describe(e, names) {
 
 var IMPORTANT = { start: 1, exit: 1, join: 1, leave: 1, leave_answered: 1, forward_start: 1,
 	forward_stop: 1, host_timeout: 1, compat_v2: 1, upstream_join: 1, first_packet: 1, upstream_leave: 1, querier_lost: 1, querier_resumed: 1,
-	stream_stalled: 1, stream_resumed: 1, upstream_join_failed: 1 };
+	stream_stalled: 1, stream_resumed: 1, upstream_join_failed: 1, group_limit: 1, device_limit: 1 };
 
 function color(e) {
-	if (e.ev == 'forward_stop' || e.ev == 'host_timeout' || e.ev == 'upstream_join_failed' || e.ev == 'stream_stalled') return '#c0392b';
+	if (e.ev == 'forward_stop' || e.ev == 'host_timeout' || e.ev == 'upstream_join_failed' || e.ev == 'stream_stalled' || e.ev == 'group_limit' || e.ev == 'device_limit') return '#c0392b';
 	if (e.ev == 'querier_lost' || e.ev == 'querier_resumed') return '#2e7bcf';
 	if (e.ev == 'stream_resumed') return '#2e9e44';
 	if (e.ev == 'leave') return '#e0a000';

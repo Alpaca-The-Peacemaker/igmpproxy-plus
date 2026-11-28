@@ -1,7 +1,7 @@
 <model>
     <mount>//OPNsense/igmpproxyplus</mount>
     <description>IGMP Proxy Plus</description>
-    <version>1.1.0</version>
+    <version>1.2.0</version>
     <items>
         <general>
             <enabled type="BooleanField">
@@ -81,6 +81,18 @@
                 <MinimumValue>0</MinimumValue>
                 <MaximumValue>65535</MaximumValue>
             </host_limit>
+            <max_groups type="IntegerField">
+                <Default>2048</Default>
+                <Required>Y</Required>
+                <MinimumValue>1</MinimumValue>
+                <MaximumValue>65535</MaximumValue>
+            </max_groups>
+            <max_groups_per_host type="IntegerField">
+                <Default>20</Default>
+                <Required>Y</Required>
+                <MinimumValue>0</MinimumValue>
+                <MaximumValue>65535</MaximumValue>
+            </max_groups_per_host>
             <igmp_version type="OptionField">
                 <OptionValues>
                     <v2 value="2">IGMPv2</v2>

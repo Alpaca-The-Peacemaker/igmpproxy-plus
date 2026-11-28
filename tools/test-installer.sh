@@ -53,10 +53,22 @@ case "$url" in
 */download/v*) ver=${url#*/download/v}; ver=${ver%%/*} ;;
 esac
 name=${url##*/}
-case "$name" in
-luci-*) echo "luci-app-igmpproxy-plus 26.1.$ver" > "$out" ;;
-*) echo "igmpproxy-plus $ver-r1" > "$out" ;;
-esac
+content() {
+	case "$1" in
+	luci-*) echo "luci-app-igmpproxy-plus 26.1.$ver" ;;
+	*) echo "igmpproxy-plus $ver-r1" ;;
+	esac
+}
+if [ "$name" = SHA256SUMS ]; then
+	[ -f /var/mockwrt/no_sums ] && exit 1
+	for f in igmpproxy-plus-25.12-x86_64.apk luci-app-igmpproxy-plus-25.12.apk; do
+		echo "$(content $f | sha256sum | cut -d' ' -f1)  $f"
+	done > "$out"
+	exit 0
+fi
+content "$name" > "$out"
+[ -f /var/mockwrt/corrupt ] && echo "altered" >> "$out"
+exit 0
 EOF
 	# fake init script: "running" when a proxy package is installed
 	cat > /etc/init.d/igmpproxy <<'EOF'
@@ -212,6 +224,29 @@ rm -f "$MOCK/fail_stock"
 check "exit code" "$(cat "$MOCK/rc")" 1
 check "says incomplete" "$(grep -c INCOMPLETE "$MOCK/out")" 1
 check "config restored" "$(cat /etc/config/igmpproxy)" "config igmpproxy 'user-config'"
+
+echo "14. altered download is refused before anything changes"
+setup
+echo "0.4-r1" > "$MOCK/pkgs/igmpproxy"
+touch "$MOCK/corrupt"
+run
+rm -f "$MOCK/corrupt"
+check "exit code" "$(cat "$MOCK/rc")" 1
+check "stock untouched" "$(ver igmpproxy)" "0.4-r1"
+check "plus not installed" "$(ver igmpproxy-plus)" "-"
+check "no backup made" "$([ -d /etc/igmpproxy-plus-backup ] && echo yes || echo no)" no
+check "says checksum" "$(grep -c "do not match the release checksums" "$MOCK/out")" 1
+
+echo "15. rollback to an old release without SHA256SUMS still works"
+setup
+echo "1.0.1-r1" > "$MOCK/pkgs/igmpproxy-plus"
+run
+touch "$MOCK/no_sums"
+run rollback
+rm -f "$MOCK/no_sums"
+check "exit code" "$(cat "$MOCK/rc")" 0
+check "back on 1.0.1" "$(ver igmpproxy-plus)" "1.0.1-r1"
+check "warns" "$(grep -c "without a checksum check" "$MOCK/out")" 1
 
 echo "12. curl is used when installed"
 setup

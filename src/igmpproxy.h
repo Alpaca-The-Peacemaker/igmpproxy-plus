@@ -144,6 +144,8 @@ void my_log( int Serverity, int Errno, const char *FmtSt, ... );
 #define INTERVAL_QUERY_RESPONSE      10000  // RFC 2236 Query Response Interval
 #define INTERVAL_LAST_MEMBER_QUERY    1000  // RFC 2236 Last Member Query Interval
 #define DEFAULT_HOST_LIMIT             256  // tracked hosts per group per interface
+#define DEFAULT_MAX_GROUPS            2048  // groups in the table, all interfaces
+#define DEFAULT_MAX_GROUPS_PER_HOST     20  // groups one device may join per interface
 
 // Fast leave modes
 #define FASTLEAVE_INHERIT   -1  // per-interface: use global setting
@@ -212,6 +214,11 @@ struct Config {
     unsigned int        upstreamLeaveDelay;
     // Max tracked hosts per group per interface
     unsigned int        hostLimit;
+    // A device on the LAN must not be able to exhaust memory or the
+    // internet line: at most maxGroups groups in the table, and at most
+    // maxGroupsPerHost groups per device per interface (0 = no limit)
+    unsigned int        maxGroups;
+    unsigned int        maxGroupsPerHost;
     // IGMP version of the queries sent on downstream interfaces (2 or 3)
     unsigned int        queryVersion;
     // Path of the status socket, empty = disabled

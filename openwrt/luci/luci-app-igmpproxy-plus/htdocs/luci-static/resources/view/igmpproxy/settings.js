@@ -2,6 +2,7 @@
 'require view';
 'require form';
 'require uci';
+'require network';
 'require tools.widgets as widgets';
 'require ui';
 'require igmpproxy.common as common';
@@ -82,10 +83,10 @@ function channelSection(text) {
  * their own VLAN. Only stages UCI changes; nothing is applied until
  * Save & Apply.
  */
-function tvNetworkSection(chanNets) {
+function tvNetworkSection(chanNets, allNets) {
 	var open = function() {
 		var used = uci.sections('igmpproxy', 'phyint').map(function(p) { return p.network; });
-		var nets = uci.sections('network', 'interface').map(function(n) { return n['.name']; })
+		var nets = (allNets || []).map(function(n) { return n.getName(); })
 			.filter(function(n) { return n != 'loopback' && used.indexOf(n) < 0; });
 		var zones = uci.sections('firewall', 'zone');
 		var zoneOf = function(net) {
@@ -161,11 +162,11 @@ function tvNetworkSection(chanNets) {
 return view.extend({
 	load: function() {
 		return Promise.all([uci.load('igmpproxy'), common.loadChannelText(),
-			L.resolveDefault(uci.load('network'), null), L.resolveDefault(uci.load('firewall'), null)]);
+			L.resolveDefault(network.getNetworks(), []), L.resolveDefault(uci.load('firewall'), null)]);
 	},
 
 	render: function(data) {
-		var m, s, o, channelText = data[1] || '';
+		var m, s, o, channelText = data[1] || '', allNets = data[2] || [];
 		var chanNets = common.whitelistFromChannels(common.parseChannels(channelText));
 
 		m = new form.Map('igmpproxy', _('IGMP Proxy'),
@@ -255,6 +256,16 @@ return view.extend({
 			_('Hosts tracked per group per interface. Above it, auto fast leave falls back to the RFC check.'));
 		o.datatype = 'range(0,65535)';
 		o.placeholder = '256';
+
+		o = s.taboption('advanced', form.Value, 'max_groups', _('Group limit'),
+			_('Groups the proxy keeps track of, over all networks. Protects the router\'s memory against a device that floods IGMP reports; new groups are refused while the table is full.'));
+		o.datatype = 'range(1,65535)';
+		o.placeholder = '2048';
+
+		o = s.taboption('advanced', form.Value, 'max_groups_per_host', _('Groups per device'),
+			_('Groups one device may join on one network (0 = no limit). Keeps a single misbehaving device from requesting hundreds of TV channels and filling your internet line. A set-top box needs a handful; raise it for devices that really receive many streams.'));
+		o.datatype = 'range(0,65535)';
+		o.placeholder = '20';
 
 		o = s.taboption('advanced', form.Flag, 'proxy_ssdp', _('Proxy local discovery (SSDP, CoAP)'),
 			_('By default UPnP (239.255.255.250) and smart home (224.0.1.187) discovery traffic is kept local and never joined upstream. Enable only if you really need it from the upstream network.'));
@@ -442,7 +453,7 @@ return view.extend({
 		o.remove = function() {};
 
 		return m.render().then(function(node) {
-			node.appendChild(tvNetworkSection(chanNets));
+			node.appendChild(tvNetworkSection(chanNets, allNets));
 			node.appendChild(channelSection(channelText));
 			return node;
 		});

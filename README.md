@@ -261,9 +261,9 @@ address then queries and this one only listens.
   upstream whose sources overlapped the first (for example both with `altnet 0.0.0.0/0`)
   never got its streams forwarded.
 - The Status page shows one block per network, with its devices, streams, bandwidth and
-  active querier, and warns when IGMP snooping is off on a bridge the streams go to or a
-  Wi-Fi network there has multicast-to-unicast switched off. The Events page can be
-  filtered by network.
+  active querier, and warns when IGMP snooping is off on a bridge the streams go to (with
+  snooping on, OpenWrt also delivers streams to Wi-Fi clients one by one). The Events page
+  can be filtered by network.
 
 **A stream shows "no data from the provider". What does that mean?**
 Devices are receiving the stream, the router has requested it, and the provider stopped
@@ -271,6 +271,23 @@ sending it (at least 10 s without data after it carried 500 kbit/s or more). Sin
 proxy itself detects this, also when no browser is open, and writes `stream_stalled` and
 `stream_resumed` to the event log. The cause is upstream: the provider, the modem or the
 cable to it. Option `stalltimeout` (0 = off).
+
+**Is it safe? What can a device on my network do?**
+The proxy listens only to IGMP on your own networks; nothing is reachable from the internet.
+Since 1.6.2 a misbehaving or compromised device on the LAN cannot exhaust the router's memory
+by flooding IGMP reports (at most 2048 groups in the table, option `maxgroups`), and cannot
+request more than 20 groups from your provider (option `maxgroupsperhost`, Settings → Advanced
+→ Groups per device), so it cannot fill your internet line with TV channels. Refused requests
+show up on the Status and Events pages. For a network you trust less (guests, IoT), also choose
+*Only the channels of my channel list* or *Nothing from the provider* for it.
+
+The installers check every package against the release's `SHA256SUMS` before installing and
+change nothing if a download was corrupted or altered. The packages are not signed: if this
+GitHub repository itself were taken over, the checksums would come from the same place. The
+web pages read no configuration that holds secrets (Wi-Fi keys, passwords). The daemon runs as
+root by default; the `user` and `chroot` options drop privileges after start. The event log
+records which device watched which group and when: in RAM on OpenWrt, under `/var/log` on
+OPNsense.
 
 **How many streams and devices can it handle?**
 Plenty for a home with several TVs or a small office or event: every release build checks 100
@@ -292,7 +309,8 @@ more than a few hours.
 `ev` is one of `start`, `join`, `report`, `leave`, `leave_answered`, `forward_start`,
 `forward_stop` (with `reason`: `fast_leave`, `no_answer` or `timeout`), `host_timeout`,
 `compat_v2`, `upstream_join`, `upstream_leave`, `first_packet`, `stream_stalled`,
-`stream_resumed`, `querier_lost`, `querier_resumed`, `query` and `exit`. On querier interfaces
+`stream_resumed`, `querier_lost`, `querier_resumed`, `group_limit`, `device_limit`,
+`fastleave_downgraded`, `query` and `exit`. On querier interfaces
 `join`, `report` and `leave` carry `"role":"querier"`. Times are UTC.
 
 **A device I did not expect (a robot vacuum, a TV, a speaker) shows up in the list. Why?**

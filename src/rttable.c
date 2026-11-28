@@ -113,6 +113,10 @@ static struct RouteTable   *routing_table;
 
 // Upstream joins refused by the kernel since start (status JSON)
 static unsigned long upstreamJoinFailures;
+
+// Groups in the table, and reports refused by the group limits (status JSON)
+static unsigned int routeCount;
+static unsigned long groupLimitRefused, deviceLimitRefused;
 #define JOIN_RETRY_MS 10000
 
 static void logRouteTable(const char *header);
@@ -339,6 +343,7 @@ void clearAllRoutes(void) {
         free(croute);
     }
     routing_table = NULL;
+    routeCount = 0;
 
     my_log(LOG_NOTICE, 0, "All routes removed. Routing table is empty.");
 }
@@ -387,8 +392,68 @@ static struct RouteTable *createRoute(uint32_t group) {
         c->nextroute = r;
     }
 
+    routeCount++;
     my_log(LOG_INFO, 0, "Created route table entry for %s", inetFmt(group, s1));
     return r;
+}
+
+/*
+ * Groups a device is tracked in on one interface.
+ */
+static unsigned int hostGroupCount(int ifx, uint32_t src) {
+    struct RouteTable *r;
+    struct HostEntry *h;
+    unsigned int n = 0;
+
+    for (r = routing_table; r; r = r->nextroute) {
+        if (!r->vif[ifx].expires)
+            continue;
+        for (h = r->vif[ifx].hosts; h; h = h->next) {
+            if (h->addr == src) {
+                n++;
+                break;
+            }
+        }
+    }
+    return n;
+}
+
+static int hostTracked(const struct VifState *v, uint32_t src) {
+    const struct HostEntry *h;
+    for (h = v->hosts; h; h = h->next)
+        if (h->addr == src)
+            return 1;
+    return 0;
+}
+
+/*
+ * Refused reports are logged at most every 10 s, with how many were refused
+ * since, so a flood cannot flood the log as well.
+ */
+static void limitRefused(const char *ev, uint32_t group, struct IfDesc *Dp, uint32_t src,
+                         unsigned long *counter, unsigned int limit) {
+    static msec_t lastLogs[2];
+    static unsigned long sinceLogs[2];
+    int k = strcmp(ev, "group_limit") ? 1 : 0;     // separate pace per limit
+    msec_t now = now_ms();
+#define lastLog  lastLogs[k]
+#define sinceLog sinceLogs[k]
+
+    (*counter)++;
+    sinceLog++;
+    if (lastLog && now - lastLog < 10000)
+        return;
+    if (!k)
+        my_log(LOG_WARNING, 0, "Group limit (%u groups) reached: %s from %s refused (%lu refused in the last 10 s). Option maxgroups.",
+               limit, inetFmt(group, s1), inetFmt(src, s2), sinceLog);
+    else
+        my_log(LOG_WARNING, 0, "%s asks for more than %u groups on %s: %s refused (%lu refused in the last 10 s). Option maxgroupsperhost.",
+               inetFmt(src, s1), limit, Dp ? Dp->Name : "?", inetFmt(group, s2), sinceLog);
+    eventLog(ev, group, Dp, src, "\"limit\":%u,\"refused\":%lu", limit, sinceLog);
+    lastLog = now;
+    sinceLog = 0;
+#undef lastLog
+#undef sinceLog
 }
 
 /**
@@ -413,6 +478,23 @@ int insertRoute(uint32_t group, int ifx, uint32_t src, int version) {
     }
 
     r = findRoute(group);
+
+    // Limits against a device that floods reports (memory) or asks for
+    // hundreds of channels (internet line). Known members are never refused.
+    if (ifx >= 0 && src) {
+        struct Config *conf = getCommonConfig();
+        Dp = getIfByVifIndex(ifx);
+        if (conf->maxGroupsPerHost && (r == NULL || !hostTracked(&r->vif[ifx], src)) &&
+            hostGroupCount(ifx, src) >= conf->maxGroupsPerHost) {
+            limitRefused("device_limit", group, Dp, src, &deviceLimitRefused, conf->maxGroupsPerHost);
+            return 0;
+        }
+        if (r == NULL && routeCount >= conf->maxGroups) {
+            limitRefused("group_limit", group, Dp, src, &groupLimitRefused, conf->maxGroups);
+            return 0;
+        }
+    }
+
     if (r == NULL && (r = createRoute(group)) == NULL)
         return 0;
 
@@ -663,6 +745,8 @@ static void removeRoute(struct RouteTable*  croute) {
     for (i = 0; i < MAXVIFS; i++)
         freeHosts(&croute->vif[i]);
     free(croute);
+    if (routeCount)
+        routeCount--;
 
     logRouteTable("Remove route");
 }
@@ -908,19 +992,23 @@ void routeTableDumpJson(FILE *f, msec_t now) {
     char buf[32];
 
     fprintf(f, "{\"daemon\":\"igmpproxy-plus\",\"version\":\"%s\",\"uptime_ms\":%llu,"
-               "\"upstream_join_failures\":%lu,",
-            PACKAGE_VERSION, (unsigned long long)(now - startTime), upstreamJoinFailures);
+               "\"upstream_join_failures\":%lu,\"group_count\":%u,\"group_limit_refused\":%lu,"
+               "\"device_limit_refused\":%lu,",
+            PACKAGE_VERSION, (unsigned long long)(now - startTime), upstreamJoinFailures,
+            routeCount, groupLimitRefused, deviceLimitRefused);
 
     fprintf(f, "\"config\":{\"robustness\":%u,\"query_interval_ms\":%u,"
                "\"query_response_interval_ms\":%u,\"startup_query_interval_ms\":%u,"
                "\"last_member_query_interval_ms\":%u,\"last_member_query_count\":%u,"
                "\"fastleave\":\"%s\",\"upstream_leave_delay_ms\":%u,\"host_limit\":%u,"
-               "\"query_version\":%u,\"querier_election\":%s,\"stall_timeout_ms\":%u},",
+               "\"query_version\":%u,\"querier_election\":%s,\"stall_timeout_ms\":%u,"
+               "\"max_groups\":%u,\"max_groups_per_host\":%u},",
             conf->robustnessValue, conf->queryInterval, conf->queryResponseInterval,
             conf->startupQueryInterval, conf->lastMemberQueryInterval,
             conf->lastMemberQueryCount, fastLeaveName(conf->fastLeave),
             conf->upstreamLeaveDelay, conf->hostLimit, conf->queryVersion,
-            conf->querierElection ? "true" : "false", conf->stallTimeout);
+            conf->querierElection ? "true" : "false", conf->stallTimeout,
+            conf->maxGroups, conf->maxGroupsPerHost);
 
     fputs("\"interfaces\":[", f);
     first = 1;

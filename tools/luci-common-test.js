@@ -90,5 +90,11 @@ const stallOk = is3.some(i => /RTP 1 \(239\.1\.1\.1\): no data from the provider
 const netOk = is3.some(i => /black screen \(network br-tv\)$/.test(i.text));
 if (!stallOk || !netOk) console.log('stall/network messages', stallOk, netOk);
 ok = ok && stallOk && netOk && is3.length === 2;
+// 1.6.2: limit events are problems
+const lim = mod.analyze([{ ts: ts(30), ev: 'device_limit', group: '239.9.9.9', if: 'br-lan', host: '192.168.1.50', limit: 20, refused: 300 },
+  { ts: ts(31), ev: 'group_limit', group: '239.9.9.8', if: 'br-lan', host: '192.168.1.51', limit: 2048, refused: 9000 }], { '192.168.1.50': 'iot-cam' }, {}, 24);
+const limOk = lim.length === 2 && lim.some(i => /iot-cam asked for more than 20 groups/.test(i.text)) && lim.some(i => /group limit \(2048\)/.test(i.text));
+if (!limOk) console.log('limit issues', lim);
+ok = ok && limOk;
 console.log(ok ? 'LuCI helper tests passed' : 'LuCI helper tests FAILED');
 process.exit(ok ? 0 : 1);

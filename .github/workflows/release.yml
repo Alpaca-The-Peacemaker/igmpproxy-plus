@@ -71,6 +71,8 @@ jobs:
         run: sudo python3 tools/querier-test.py "$PWD/src/igmpproxy"
       - name: Two upstream interfaces with overlapping sources
         run: sudo python3 tools/multiupstream-test.py "$PWD/src/igmpproxy"
+      - name: IGMP report flood (group and per-device limits)
+        run: sudo python3 tools/limits-test.py "$PWD/src/igmpproxy"
       - name: Capacity (100 streams, 30 receivers, all reporting at once)
         run: sudo python3 tools/scale-test.py "$PWD/src/igmpproxy" 100 30 20
 

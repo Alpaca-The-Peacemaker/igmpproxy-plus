@@ -446,6 +446,7 @@ struct QuerierGroup {
 };
 
 static struct QuerierGroup *querierGroups;
+static unsigned int querierGroupCount;
 
 static struct QuerierGroup *findQuerierGroup(const struct IfDesc *Dp, uint32_t group) {
     struct QuerierGroup *q;
@@ -459,6 +460,8 @@ static void querierReport(struct IfDesc *Dp, uint32_t group, uint32_t src) {
     struct QuerierGroup *q = findQuerierGroup(Dp, group);
 
     if (q == NULL) {
+        if (querierGroupCount >= getCommonConfig()->maxGroups)
+            return;              // flood: the table stays bounded
         q = (struct QuerierGroup *)calloc(1, sizeof(*q));
         if (q == NULL)
             return;
@@ -466,6 +469,7 @@ static void querierReport(struct IfDesc *Dp, uint32_t group, uint32_t src) {
         q->group = group;
         q->next = querierGroups;
         querierGroups = q;
+        querierGroupCount++;
         eventLog("join", group, Dp, src, "\"role\":\"querier\"");
     }
     q->lastReporter = src;
@@ -502,6 +506,8 @@ static msec_t querierGroupsTick(msec_t now) {
         if (Dp == NULL || Dp->state != IF_STATE_QUERIER || q->expires <= now) {
             *pp = q->next;
             free(q);
+            if (querierGroupCount)
+                querierGroupCount--;
             continue;
         }
         if (q->left && q->nextQuery <= now) {

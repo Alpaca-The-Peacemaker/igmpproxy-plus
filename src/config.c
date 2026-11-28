@@ -111,6 +111,8 @@ static void initCommonConfig(void) {
     commonConfig.fastLeave = FASTLEAVE_OFF;
     commonConfig.upstreamLeaveDelay = 0;
     commonConfig.hostLimit = DEFAULT_HOST_LIMIT;
+    commonConfig.maxGroups = DEFAULT_MAX_GROUPS;
+    commonConfig.maxGroupsPerHost = DEFAULT_MAX_GROUPS_PER_HOST;
     commonConfig.queryVersion = 3;
     snprintf(commonConfig.controlSocket, sizeof(commonConfig.controlSocket),
              "%s", "/var/run/igmpproxy.sock");
@@ -436,6 +438,12 @@ int loadConfig(char *configFile) {
         }
         else if(strcmp("maxmemberships", token)==0) {
             commonConfig.maxMemberships = parseUInt(key, needValue(key), 0, 65535);
+        }
+        else if(strcmp("maxgroups", token)==0) {
+            commonConfig.maxGroups = parseUInt(key, needValue(key), 1, 65535);
+        }
+        else if(strcmp("maxgroupsperhost", token)==0) {
+            commonConfig.maxGroupsPerHost = parseUInt(key, needValue(key), 0, 65535);
         }
         else if(strcmp("querierelection", token)==0) {
             commonConfig.querierElection = parseOnOff(key, needValue(key));

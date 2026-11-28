@@ -118,10 +118,12 @@ EOF
 cat > "$PMETA/+POST_INSTALL" <<'EOF'
 if [ -f /usr/local/etc/rc.d/configd ]; then /usr/local/etc/rc.d/configd restart; fi
 if [ -f /usr/local/opnsense/mvc/script/run_migrations.php ]; then /usr/local/opnsense/mvc/script/run_migrations.php OPNsense/IGMPProxyPlus; fi
+if [ -f /usr/local/opnsense/scripts/firmware/register.php ]; then /usr/local/opnsense/scripts/firmware/register.php install os-igmp-proxy-plus; fi
 if [ -f /usr/local/etc/rc.configure_plugins ]; then echo "Reloading plugin configuration"; /usr/local/etc/rc.configure_plugins POST_INSTALL; fi
 if [ -f /usr/local/sbin/configctl ]; then echo -n "Reloading template OPNsense/IGMPProxyPlus: "; /usr/local/sbin/configctl template reload OPNsense/IGMPProxyPlus; fi
 EOF
 cat > "$PMETA/+POST_DEINSTALL" <<'EOF'
+if [ -f /usr/local/opnsense/scripts/firmware/register.php ]; then /usr/local/opnsense/scripts/firmware/register.php remove os-igmp-proxy-plus; fi
 if [ -f /usr/local/etc/rc.configure_plugins ]; then echo "Reloading plugin configuration"; /usr/local/etc/rc.configure_plugins POST_DEINSTALL; fi
 EOF
 (cd "$PSTAGE" && find . -type f | sed 's|^\./|/|' | sort) > "$PMETA/plist"
