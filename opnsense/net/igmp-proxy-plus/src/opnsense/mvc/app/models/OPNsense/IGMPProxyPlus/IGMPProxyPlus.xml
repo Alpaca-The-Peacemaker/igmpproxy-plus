@@ -13,7 +13,7 @@
                 <Required>Y</Required>
                 <OptionValues>
                     <off>Off (RFC 2236)</off>
-                    <on>On (immediate)</on>
+                    <on>On (instant with IGMPv3 devices)</on>
                     <auto>Auto (last tracked host)</auto>
                 </OptionValues>
             </fastleave>
@@ -141,7 +141,7 @@
                     <BlankDesc>Use general setting</BlankDesc>
                     <OptionValues>
                         <off>Off (RFC 2236)</off>
-                        <on>On (immediate)</on>
+                        <on>On (instant with IGMPv3 devices)</on>
                         <auto>Auto (last tracked host)</auto>
                     </OptionValues>
                 </fastleave>

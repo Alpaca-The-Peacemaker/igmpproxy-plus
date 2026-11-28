@@ -188,8 +188,14 @@ decide how fast a stream stops once the **last** device has left it (Settings â†
 | Fast leave | When the last device leaves a stream | Good for |
 |---|---|---|
 | **off** (default) | Stops after the check (2 Ã— 1 s by default) | Everyone; the most conservative |
-| **on** | Stops instantly | Homes that want the fastest channel changes |
-| **auto** | Instantly with IGMPv3 devices, after the check with IGMPv2 devices | Mixed or newer equipment |
+| **on** / **auto** | Instantly with IGMPv3 devices, after the check when an IGMPv2 device is on the network | Networks with IGMPv3 devices only |
+
+Fast leave never makes channel changes faster: the new channel starts as soon as a box asks for
+it, in every mode. It only stops the old stream sooner, which saves bandwidth. Before 1.6.1,
+**on** stopped instantly even with IGMPv2 boxes; those often stay silent while another box
+watches the same channel, so one box zapping away cut the picture on another (black screens,
+heavy stutter). Since 1.6.1 **on** falls back to the check there and logs
+`fastleave_downgraded`.
 
 Keep the **last member query interval at 1000 ms** unless you know your boxes answer quickly:
 slow IPTV boxes need that time to answer the router's "anyone still watching?" check. The

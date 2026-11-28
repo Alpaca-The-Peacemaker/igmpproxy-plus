@@ -6,7 +6,7 @@
 'require ui';
 'require igmpproxy.common as common';
 
-var fastLeaveHelp = _('<b>A stream never stops while another device that asked for it is still receiving it</b>, in every mode. The modes only decide how fast it stops once the last device has left. <b>Off</b>: after the router checks that nobody else is still receiving (count x interval). <b>On</b>: instantly. <b>Auto</b>: instantly with IGMPv3 devices, after the check with IGMPv2 devices.');
+var fastLeaveHelp = _('<b>A stream never stops while another device that asked for it is still receiving it</b>, in every mode. The modes only decide how fast it stops once the last device has left. <b>Off</b>: after the router checks that nobody else is still receiving (count x interval). <b>On</b> and <b>Auto</b>: instantly when the router can know every viewer (IGMPv3 devices only); with IGMPv2 devices on the network they check first, like Off, because IGMPv2 devices often stay silent while another device watches the same channel. Fast leave never makes channel changes faster: the new channel starts as soon as it is asked for, in every mode.');
 
 function validateRange(min, max, unit) {
 	return function(section_id, value) {
@@ -182,7 +182,7 @@ return view.extend({
 
 		o = s.taboption('leave', form.ListValue, 'fastleave', _('Fast leave'), fastLeaveHelp);
 		o.value('off', _('Off (RFC 2236)'));
-		o.value('on', _('On (immediate)'));
+		o.value('on', _('On (instant with IGMPv3 devices)'));
 		o.value('auto', _('Auto (last tracked host)'));
 		o.default = 'off';
 		o.cfgvalue = function(section_id) {
@@ -333,7 +333,7 @@ return view.extend({
 		o = s.taboption('leave', form.ListValue, 'fastleave', _('Fast leave'), fastLeaveHelp);
 		o.value('', _('Use general setting'));
 		o.value('off', _('Off (RFC 2236)'));
-		o.value('on', _('On (immediate)'));
+		o.value('on', _('On (instant with IGMPv3 devices)'));
 		o.value('auto', _('Auto (last tracked host)'));
 		o.depends('direction', 'downstream');
 		o.textvalue = function(section_id) {

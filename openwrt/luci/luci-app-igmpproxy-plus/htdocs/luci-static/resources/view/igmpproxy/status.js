@@ -245,8 +245,7 @@ function render(st, names, channels, rate, issues, advice) {
 	var hostSet = {};
 	tv.forEach(function(g) { g.members.forEach(function(m) { m.hosts.forEach(function(h) { hostSet[h.address] = true; }); }); });
 
-	var stopAfter = c.fastleave === 'on' ? _('instantly')
-		: c.fastleave === 'auto' ? _('instantly (IGMPv3 boxes) or after %s').format(secs(c.last_member_query_count * c.last_member_query_interval_ms))
+	var stopAfter = (c.fastleave === 'on' || c.fastleave === 'auto') ? _('instantly (IGMPv3 boxes) or after %s').format(secs(c.last_member_query_count * c.last_member_query_interval_ms))
 		: _('%s after the last device leaves').format(secs(c.last_member_query_count * c.last_member_query_interval_ms));
 
 	var summary = E('div', { 'class': 'cbi-section', 'style': 'padding:.8em 1em;font-size:110%' }, [

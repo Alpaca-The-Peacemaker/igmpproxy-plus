@@ -56,7 +56,11 @@ function describe(e, names) {
 	case 'stream_resumed':
 		return _('Data from the provider again after %d s').format(e.stalled_s);
 	case 'first_packet':
+		if (e.already_flowing)
+			return _('The provider was already sending this stream when it was requested (e.g. after a restart)');
 		return _('First data from the provider arrived after %s').format(secs(e.delay_ms));
+	case 'fastleave_downgraded':
+		return _('%s left; fast leave "on" checks first (%s) because IGMPv2 devices may watch without being heard').format(dev, secs(e.check_ms));
 	case 'upstream_leave':
 		return _('Left the stream at the provider');
 	case 'upstream_join_failed':

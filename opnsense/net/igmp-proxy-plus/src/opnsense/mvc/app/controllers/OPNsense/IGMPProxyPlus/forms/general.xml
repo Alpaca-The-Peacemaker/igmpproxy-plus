@@ -13,7 +13,7 @@
         <id>igmpproxyplus.general.fastleave</id>
         <label>Fast leave</label>
         <type>dropdown</type>
-        <help><![CDATA[<b>A stream never stops while another device that asked for it is still receiving it</b>, in every mode. The modes only decide how fast it stops once the last device has left. <b>Off</b>: after the router checks that nobody else is still receiving (count x interval). <b>On</b>: instantly. <b>Auto</b>: instantly with IGMPv3 devices, after the check with IGMPv2 devices.]]></help>
+        <help><![CDATA[<b>A stream never stops while another device that asked for it is still receiving it</b>, in every mode. The modes only decide how fast it stops once the last device has left. <b>Off</b>: after the router checks that nobody else is still receiving (count x interval). <b>On</b> and <b>Auto</b>: instantly when the router can know every viewer (IGMPv3 devices only); with IGMPv2 devices on the network they check first, like Off, because IGMPv2 devices often stay silent while another device watches the same channel. Fast leave never makes channel changes faster: the new channel starts as soon as it is asked for, in every mode.]]></help>
     </field>
     <field>
         <id>igmpproxyplus.general.last_member_interval</id>

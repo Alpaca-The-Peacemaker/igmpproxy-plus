@@ -107,12 +107,17 @@ group specific queries
 .B lastmemberinterval
 apart and stops forwarding on that interface if nobody answers.
 .B on
-stops forwarding on that interface immediately; the queries are still sent so
-other receivers on the same segment re-join within milliseconds.
+and
 .B auto
-stops immediately when the leaving host was the last host the proxy saw
-reporting on that interface, otherwise it behaves like
+stop immediately when the leaving host was the last host the proxy saw
+reporting on that interface and the host list can be complete (IGMPv3 queries
+and no IGMPv1/v2 host present); otherwise they behave like
 .BR off .
+IGMPv1/v2 hosts suppress each other's reports, so a second receiver may never
+have been heard. Since 1.6.1
+.B on
+no longer stops instantly in that case (event
+.BR fastleave_downgraded ).
 Host tracking needs hosts to see each other's reports suppressed, which is the
 case on a switch with IGMP snooping.
 .RE
