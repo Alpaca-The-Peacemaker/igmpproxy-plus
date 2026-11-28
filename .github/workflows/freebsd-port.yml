@@ -34,7 +34,7 @@ jobs:
             cd net/igmpproxy-plus
             # portlint from the ports tree: the 2.27.0 package reports a
             # false "USES placed in the DEPENDS section" (fixed in 2.27.2)
-            perl /usr/ports/ports-mgmt/portlint/src/portlint.pl -V
+            perl /usr/ports/ports-mgmt/portlint/src/portlint.pl -V || true
             perl /usr/ports/ports-mgmt/portlint/src/portlint.pl -AC
             make BATCH=yes DISABLE_VULNERABILITIES=yes stage
             make BATCH=yes check-plist
