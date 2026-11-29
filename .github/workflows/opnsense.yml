@@ -31,6 +31,11 @@ jobs:
             # forwarding, start delay, leave and event log on FreeBSD itself
             pkg install -y python3 >/dev/null
             sh tools/freebsd-jail-test.sh /tmp/opnsense-build/src/src/igmpproxy
+      # The plugin package is noarch (abi FreeBSD:*:*) and has the same name in
+      # both jobs; only one may ship it (see the duplicate check in release.yml).
+      - name: Ship the plugin from FreeBSD 15.1 only
+        if: matrix.freebsd != '15.1'
+        run: rm -f out/os-igmp-proxy-plus.pkg
       - uses: actions/upload-artifact@v4
         with:
           name: opnsense-freebsd-${{ matrix.freebsd }}

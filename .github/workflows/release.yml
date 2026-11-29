@@ -114,6 +114,13 @@ jobs:
           sudo apt-get install -y build-essential gawk gettext libncurses-dev python3-setuptools rsync unzip zstd file wget
       - name: Build packages
         run: sh tools/openwrt-build.sh "${{ matrix.release }}" "${{ matrix.target }}" out
+      # The LuCI app is noarch: every target builds a file with the same name.
+      # Only one job may ship it, or the release step's merge-multiple download
+      # writes the copies over each other and publishes a corrupt package
+      # (this happened to luci-app-igmpproxy-plus-25.12.apk in 1.6.2).
+      - name: Ship the LuCI app from x86/64 only
+        if: matrix.target != 'x86/64'
+        run: rm -f out/luci-app-igmpproxy-plus-*
       - uses: actions/upload-artifact@v4
         with:
           name: openwrt-${{ strategy.job-index }}
@@ -132,10 +139,18 @@ jobs:
         run: |
           ver=$(sed -n 's/^PKG_VERSION:=//p' openwrt/net/igmpproxy-plus/Makefile)
           test "v$ver" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v$ver"; exit 1; }
+      # One folder per job first: merge-multiple would let two jobs' files with
+      # the same name overwrite each other and publish a corrupt asset.
       - uses: actions/download-artifact@v4
         with:
-          path: assets
-          merge-multiple: true
+          path: artifacts
+      - name: Collect assets, refuse duplicate names
+        run: |
+          dup=$(find artifacts -type f -printf '%f\n' | sort | uniq -d)
+          if [ -n "$dup" ]; then echo "::error::more than one job produced: $dup"; exit 1; fi
+          mkdir assets
+          find artifacts -type f -exec mv {} assets/ \;
+          ls -l assets
       - name: Add installer and checksums
         run: |
           cp openwrt/install.sh assets/install.sh
