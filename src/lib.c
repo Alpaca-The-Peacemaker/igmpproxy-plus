@@ -83,7 +83,7 @@ char *inetFmts(uint32_t addr, uint32_t mask, char *s) {
     }
     a = (unsigned char *)&addr;
     m = (unsigned char *)&mask;
-    bits = 33 - ffs(ntohl(mask));
+    bits = mask == 0 ? 0 : (33 - ffs(ntohl(mask)));
 
     if (m[3] != 0) sprintf(s, "%u.%u.%u.%u/%d", a[0], a[1], a[2], a[3],
                            bits);
@@ -145,10 +145,12 @@ uint16_t inetChksum(uint16_t *addr, int len) {
 }
 
 /*
- * Monotonic clock in milliseconds.
+ * Monotonic clock in milliseconds (never 0, as 0 is used as a sentinel).
  */
 msec_t now_ms(void) {
     struct timespec ts;
+    msec_t ms;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (msec_t)ts.tv_sec * 1000 + (msec_t)(ts.tv_nsec / 1000000);
+    ms = (msec_t)ts.tv_sec * 1000 + (msec_t)(ts.tv_nsec / 1000000);
+    return ms ? ms : 1;
 }

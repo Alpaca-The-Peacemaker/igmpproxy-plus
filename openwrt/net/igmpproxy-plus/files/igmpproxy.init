@@ -1,36 +1,64 @@
 #!/bin/sh /etc/rc.common
 # igmpproxy-plus - drop-in replacement for the stock igmpproxy service.
 # Reads /etc/config/igmpproxy (stock options keep working) and adds
-# fast leave, querier timer and upstream IGMP version control.
+# fast leave, querier timer, live SIGHUP reload, and upstream IGMP version control.
 
 START=99
 USE_PROCD=1
 
 PROG=/usr/sbin/igmpproxy
 CONFIGFILE=/var/etc/igmpproxy.conf
+STATEFILE=/var/run/igmpproxy.runtime
+UPDEVSFILE=/var/run/igmpproxy.updevs
 SOCKET=/var/run/igmpproxy.sock
 
 # --- helpers ---------------------------------------------------------------
 
-# emit "key value" when the option is set
+# Reject values containing whitespace or control characters so a UCI option
+# can never inject extra directives into the whitespace-tokenized config file.
+safe_token() {
+	case "$1" in
+		""|*[[:space:][:cntrl:]]*) return 1 ;;
+	esac
+	return 0
+}
+
+safe_path() {
+	safe_token "$1" || return 1
+	case "$1" in
+		/*) ;;
+		*) return 1 ;;
+	esac
+	case "/$1/" in
+		*"/../"*|*"/./"*) return 1 ;;
+	esac
+	echo "$1" | grep -Eq '^/[A-Za-z0-9._/-]+$'
+}
+
 emit_opt() {
 	local section="$1" option="$2" key="$3" suffix="$4" value
 	config_get value "$section" "$option"
-	[ -n "$value" ] && echo "$key $value$suffix" >> "$CONFIGFILE"
+	if [ -n "$value" ] && safe_token "$value"; then
+		echo "$key $value$suffix" >> "$CONFIGFILE"
+	fi
+}
+
+emit_one_item() {
+	local v="$1" key="$2"
+	if [ -n "$v" ] && safe_token "$v"; then
+		echo "	$key $v" >> "$CONFIGFILE"
+	fi
 }
 
 emit_list() {
-	local section="$1" option="$2" key="$3" values v
-	config_get values "$section" "$option"
-	for v in $values; do
-		echo "	$key $v" >> "$CONFIGFILE"
-	done
+	local section="$1" option="$2" key="$3"
+	config_list_foreach "$section" "$option" emit_one_item "$key"
 }
 
 # --- global section --------------------------------------------------------
 
 igmp_header() {
-	local s="$1" quickleave fastleave verbose
+	local s="$1" quickleave fastleave verbose max_groups max_mem
 	config_get_bool quickleave "$s" quickleave 0
 	config_get fastleave "$s" fastleave
 	config_get verbose "$s" verbose 1
@@ -49,9 +77,10 @@ igmp_header() {
 		echo "controlsocket $SOCKET"
 	} > "$CONFIGFILE"
 
-	# legacy quickleave maps to tracked fast leave unless fastleave is set
 	[ -z "$fastleave" ] && [ "$quickleave" -gt 0 ] && fastleave=auto
-	[ -n "$fastleave" ] && echo "fastleave $fastleave" >> "$CONFIGFILE"
+	if [ -n "$fastleave" ] && safe_token "$fastleave"; then
+		echo "fastleave $fastleave" >> "$CONFIGFILE"
+	fi
 
 	emit_opt "$s" robustness robustness
 	emit_opt "$s" query_interval queryinterval s
@@ -67,21 +96,31 @@ igmp_header() {
 	emit_opt "$s" query_version queryversion
 	emit_opt "$s" stall_timeout stalltimeout s
 
-	# querier election (off = always query, the classic behaviour)
+	# Keep Linux net.ipv4.igmp_max_memberships at least as high as max_groups (default 2048)
+	config_get max_groups "$s" max_groups 2048
+	case "$max_groups" in
+		''|*[!0-9]*) max_mem=2048 ;;
+		*) [ "$max_groups" -gt 1024 ] && max_mem="$max_groups" || max_mem=1024 ;;
+	esac
+	echo "maxmemberships $max_mem" >> "$CONFIGFILE"
+
 	config_get_bool querier_election "$s" querier_election 0
 	[ "$querier_election" = 1 ] && echo "querierelection on" >> "$CONFIGFILE"
 
-	# event log (JSON Lines): /tmp is RAM, so it never wears the flash
 	config_get_bool event_log "$s" event_log 1
 	if [ "$event_log" = 1 ]; then
 		config_get event_log_path "$s" event_log_path /tmp/igmpproxy-events.jsonl
 		config_get event_log_size "$s" event_log_size 1024
 		config_get_bool event_log_reports "$s" event_log_reports 1
-		{
-			echo "eventlog $event_log_path"
-			echo "eventlogsize $event_log_size"
-			[ "$event_log_reports" = 1 ] && echo "eventlogreports on" || echo "eventlogreports off"
-		} >> "$CONFIGFILE"
+		if safe_path "$event_log_path" && safe_token "$event_log_size"; then
+			{
+				echo "eventlog $event_log_path"
+				echo "eventlogsize $event_log_size"
+				[ "$event_log_reports" = 1 ] && echo "eventlogreports on" || echo "eventlogreports off"
+			} >> "$CONFIGFILE"
+		else
+			logger -t igmpproxy "ignoring invalid event_log_path '$event_log_path'"
+		fi
 	fi
 }
 
@@ -95,13 +134,14 @@ igmp_add_phyint() {
 
 	config_get network "$s" network
 	config_get direction "$s" direction
+	safe_token "$direction" || return 0
 
 	status="$(ubus -S call "network.interface.$network" status 2>/dev/null)"
 	[ -n "$status" ] || return 0
 	json_load "$status"
 	json_get_var device l3_device
 	json_get_var up up
-	[ -n "$device" ] && [ "$up" = "1" ] || {
+	[ -n "$device" ] && [ "$up" = "1" ] && safe_token "$device" || {
 		procd_append_param error "$network is not up"
 		return 0
 	}
@@ -112,7 +152,6 @@ igmp_add_phyint() {
 		has_upstream=1
 		append updevs "$device"
 	fi
-	# querier: only sends queries (for snooping switches), forwards nothing
 	[ "$direction" = "querier" ] && has_querier=1
 
 	echo "" >> "$CONFIGFILE"
@@ -122,9 +161,9 @@ igmp_add_phyint() {
 
 	if [ "$direction" = "downstream" ]; then
 		emit_opt "$s" fastleave "	fastleave"
-		emit_opt "$s" group_timeout "	grouptimeout" s
 	fi
 	if [ "$direction" = "downstream" ] || [ "$direction" = "querier" ]; then
+		emit_opt "$s" group_timeout "	grouptimeout" s
 		emit_opt "$s" robustness "	robustness"
 		emit_opt "$s" last_member_interval "	lastmemberinterval" ms
 		emit_opt "$s" last_member_count "	lastmembercount"
@@ -136,26 +175,31 @@ igmp_add_phyint() {
 		esac
 	fi
 
-	# a querier network requests nothing, so its filters do not apply
 	[ "$direction" = "querier" ] && return 0
 
 	emit_list "$s" altnet altnet
 	emit_list "$s" whitelist whitelist
 	emit_list "$s" blacklist blacklist
 
-	# SSDP (UPnP discovery) is local to each LAN; never join it upstream
-	# unless asked to. The firewall already drops it coming back in.
 	if [ "$direction" = "downstream" ] && [ "$proxy_ssdp" != 1 ]; then
 		echo "	blacklist 239.255.255.250/32" >> "$CONFIGFILE"
-		# CoAP discovery of smart home devices, same story
 		echo "	blacklist 224.0.1.187/32" >> "$CONFIGFILE"
 	fi
 }
 
-# Force the IGMP version the kernel uses for upstream joins/leaves.
-# 2 = IGMPv2 (leave sent immediately as a v2 Leave), 3 = IGMPv3, auto = 0.
+igmp_reset_upstream_version() {
+	local dev
+	[ -f "$UPDEVSFILE" ] || return 0
+	for dev in $(cat "$UPDEVSFILE" 2>/dev/null); do
+		[ -w "/proc/sys/net/ipv4/conf/$dev/force_igmp_version" ] &&
+			echo 0 > "/proc/sys/net/ipv4/conf/$dev/force_igmp_version"
+	done
+	rm -f "$UPDEVSFILE"
+}
+
 igmp_set_upstream_version() {
 	local v dev
+	igmp_reset_upstream_version
 	case "$upstream_igmp_version" in
 		2|3) v="$upstream_igmp_version" ;;
 		*) v=0 ;;
@@ -164,16 +208,21 @@ igmp_set_upstream_version() {
 		[ -w "/proc/sys/net/ipv4/conf/$dev/force_igmp_version" ] &&
 			echo "$v" > "/proc/sys/net/ipv4/conf/$dev/force_igmp_version"
 	done
+	[ "$v" != 0 ] && [ -n "$updevs" ] && echo "$updevs" > "$UPDEVSFILE"
 }
 
 igmp_add_network() {
-	local network
+	local network enabled
+	config_get_bool enabled "$1" enabled 1
+	[ "$enabled" = 1 ] || return 0
 	config_get network "$1" network
-	procd_add_interface_trigger "interface.*" "$network" /etc/init.d/igmpproxy reload
+	[ -n "$network" ] && procd_add_interface_trigger "interface.*" "$network" /etc/init.d/igmpproxy reload
 }
 
 igmp_add_firewall_routing() {
-	local direction zone
+	local direction zone enabled
+	config_get_bool enabled "$1" enabled 1
+	[ "$enabled" = 1 ] || return 0
 	config_get direction "$1" direction
 	config_get zone "$1" zone
 
@@ -181,8 +230,6 @@ igmp_add_firewall_routing() {
 		return 0
 	fi
 
-	# Drop SSDP from upstream (unless proxy_ssdp is set), then accept all
-	# other multicast
 	if [ "$proxy_ssdp" != 1 ]; then
 		json_add_object ""
 		json_add_string type rule
@@ -191,6 +238,16 @@ igmp_add_firewall_routing() {
 		json_add_string family ipv4
 		json_add_string proto udp
 		json_add_string dest_ip "239.255.255.250"
+		json_add_string target DROP
+		json_close_object
+
+		json_add_object ""
+		json_add_string type rule
+		json_add_string src "$upstream"
+		json_add_string dest "$zone"
+		json_add_string family ipv4
+		json_add_string proto udp
+		json_add_string dest_ip "224.0.1.187"
 		json_add_string target DROP
 		json_close_object
 	fi
@@ -207,7 +264,9 @@ igmp_add_firewall_routing() {
 }
 
 igmp_add_firewall_network() {
-	local direction zone
+	local direction zone enabled
+	config_get_bool enabled "$1" enabled 1
+	[ "$enabled" = 1 ] || return 0
 	config_get direction "$1" direction
 	config_get zone "$1" zone
 	[ -n "$zone" ] || return 0
@@ -226,15 +285,7 @@ igmp_add_firewall_network() {
 	}
 }
 
-# --- procd -----------------------------------------------------------------
-
-service_triggers() {
-	procd_add_reload_trigger "igmpproxy"
-	config_load igmpproxy
-	config_foreach igmp_add_network phyint
-}
-
-start_service() {
+build_config() {
 	has_upstream=
 	has_querier=
 	netdevs=
@@ -248,23 +299,49 @@ start_service() {
 	config_load igmpproxy
 	config_foreach igmp_header igmpproxy
 	config_foreach igmp_add_phyint phyint
-	[ -n "$has_upstream" ] || [ -n "$has_querier" ] || return 0
+	[ -n "$has_upstream" ] || [ -n "$has_querier" ] || return 2
 
 	if ! $PROG -t "$CONFIGFILE" >/dev/null 2>/tmp/igmpproxy.check; then
 		logger -t igmpproxy "configuration rejected: $(cat /tmp/igmpproxy.check)"
+		rm -f /tmp/igmpproxy.check
 		return 1
 	fi
 	rm -f /tmp/igmpproxy.check
 
+	json_init
+	json_add_array firewall
+	config_foreach igmp_add_firewall_network phyint
+	json_close_array
+	fw_sig="$logopts|$netdevs|$(json_dump)"
+	return 0
+}
+
+# --- procd -----------------------------------------------------------------
+
+service_triggers() {
+	procd_add_reload_trigger "igmpproxy"
+	config_load igmpproxy
+	config_foreach igmp_add_network phyint
+}
+
+start_service() {
+	local rc=0
+	build_config || rc=$?
+	if [ "$rc" = 2 ]; then
+		igmp_reset_upstream_version
+		rm -f "$STATEFILE"
+		return 0
+	fi
+	[ "$rc" = 0 ] || return 1
+
 	igmp_set_upstream_version
+	echo "$fw_sig" > "$STATEFILE"
 
 	procd_open_instance
 	procd_set_param command $PROG -n
 	[ -n "$logopts" ] && procd_append_param command $logopts
 	procd_append_param command "$CONFIGFILE"
 	procd_set_param netdev $netdevs
-	# restart when the generated config changes (settings saved in LuCI/uci)
-	procd_set_param file "$CONFIGFILE"
 	procd_set_param respawn
 	procd_set_param stderr 1
 
@@ -277,10 +354,28 @@ start_service() {
 	procd_close_instance
 }
 
+reload_service() {
+	local rc=0 old_sig=""
+	[ -f "$STATEFILE" ] && old_sig="$(cat "$STATEFILE" 2>/dev/null)"
+	build_config || rc=$?
+	if [ "$rc" = 1 ]; then
+		# Keep the running daemon and active streams untouched when config check fails
+		return 1
+	fi
+	if [ "$rc" = 0 ] && [ "$fw_sig" = "$old_sig" ] && procd_running igmpproxy; then
+		igmp_set_upstream_version
+		procd_send_signal igmpproxy '*' HUP
+		return 0
+	fi
+	start
+}
+
 service_started() {
 	procd_set_config_changed firewall
 }
 
 service_stopped() {
+	igmp_reset_upstream_version
+	rm -f "$STATEFILE"
 	procd_set_config_changed firewall
 }

@@ -32,8 +32,7 @@
 **
 */
 /**
-*   igmp.h - Recieves IGMP requests, and handle them
-*            appropriately...
+*   igmp.c - Receives IGMP requests and kernel upcalls, and handles them.
 */
 
 #include "igmpproxy.h"
@@ -41,7 +40,7 @@
 
 // Globals
 uint32_t     allhosts_group;            /* All hosts addr in net order */
-uint32_t     allrouters_group;          /* All hosts addr in net order */
+uint32_t     allrouters_group;          /* All routers addr in net order */
 uint32_t     alligmp3_group;            /* IGMPv3 addr in net order */
 
 extern int MRouterFD;
@@ -55,20 +54,16 @@ void initIgmp(void) {
 
     recv_buf = malloc(RECV_BUF_SIZE);
     send_buf = malloc(RECV_BUF_SIZE);
+    if (recv_buf == NULL || send_buf == NULL)
+        my_log(LOG_ERR, 0, "Out of memory allocating IGMP packet buffers");
 
     k_hdr_include(true);    /* include IP header when sending */
     k_set_rcvbuf(2*1024*1024,48*1024); /* bursts of reports after a query */
-    k_set_ttl(1);       /* restrict multicasts to one hop */
+    k_set_ttl(1);           /* restrict multicasts to one hop */
     k_set_loop(false);      /* disable multicast loopback     */
 
     ip         = (struct ip *)send_buf;
     memset(ip, 0, sizeof(struct ip));
-    /*
-     * Fields zeroed that aren't filled in later:
-     * - IP ID (let the kernel fill it in)
-     * - Offset (we don't send fragments)
-     * - Checksum (let the kernel fill it in)
-     */
     ip->ip_v   = IPVERSION;
     ip->ip_hl  = (sizeof(struct ip) + 4) >> 2; /* +4 for Router Alert option */
     ip->ip_tos = 0xc0;      /* Internet Control */
@@ -84,17 +79,17 @@ void initIgmp(void) {
 *   Finds the textual name of the supplied IGMP request.
 */
 static const char *igmpPacketKind(unsigned int type, unsigned int code) {
-    static char unknown[20];
+    static char unknown[24];
 
     switch (type) {
-    case IGMP_MEMBERSHIP_QUERY:     return  "Membership query  ";
-    case IGMP_V1_MEMBERSHIP_REPORT:  return "V1 member report  ";
-    case IGMP_V2_MEMBERSHIP_REPORT:  return "V2 member report  ";
-    case IGMP_V3_MEMBERSHIP_REPORT:  return "V3 member report  ";
-    case IGMP_V2_LEAVE_GROUP:        return "Leave message     ";
+    case IGMP_MEMBERSHIP_QUERY:     return "Membership query  ";
+    case IGMP_V1_MEMBERSHIP_REPORT: return "V1 member report  ";
+    case IGMP_V2_MEMBERSHIP_REPORT: return "V2 member report  ";
+    case IGMP_V3_MEMBERSHIP_REPORT: return "V3 member report  ";
+    case IGMP_V2_LEAVE_GROUP:       return "Leave message     ";
 
     default:
-        sprintf(unknown, "unk: 0x%02x/0x%02x    ", type, code);
+        snprintf(unknown, sizeof(unknown), "unk: 0x%02x/0x%02x    ", type, code);
         return unknown;
     }
 }
@@ -104,47 +99,55 @@ static const char *igmpPacketKind(unsigned int type, unsigned int code) {
  * packet buffer.
  */
 void acceptIgmp(int recvlen) {
-    register uint32_t src, dst, group;
+    uint32_t src, dst, group;
     struct ip *ip;
     struct igmp *igmp;
     struct igmpv3_report *igmpv3;
-    struct igmpv3_grec *grec;
+    const struct igmpv3_grec *grec;
     int ipdatalen, iphdrlen, ngrec, nsrcs;
 
     if (recvlen < (int)sizeof(struct ip)) {
         my_log(LOG_WARNING, 0,
-            "received packet too short (%u bytes) for IP header", recvlen);
+            "received packet too short (%d bytes) for IP header", recvlen);
         return;
     }
 
-    ip        = (struct ip *)recv_buf;
-    src       = ip->ip_src.s_addr;
-    dst       = ip->ip_dst.s_addr;
+    ip  = (struct ip *)recv_buf;
+    src = ip->ip_src.s_addr;
+    dst = ip->ip_dst.s_addr;
 
     /*
-     * this is most likely a message from the kernel indicating that
-     * a new src grp pair message has arrived and so, it would be
-     * necessary to install a route into the kernel for this.
+     * Kernel multicast routing upcall (ip_p == 0): first packet of an
+     * uncached (S,G) flow (IGMPMSG_NOCACHE) or arrival on another VIF
+     * (IGMPMSG_WRONGVIF).
      */
     if (ip->ip_p == 0) {
-        // Kernel upcall: the first packet of a flow without a route. The
-        // kernel says on which VIF it arrived; only flows that arrive on an
-        // upstream interface from one of its allowed networks get a route.
-        // (Earlier versions guessed the upstream from the source address,
-        // which picked the wrong one with several upstreams whose networks
-        // overlap, e.g. altnet 0.0.0.0/0 on an internet and an IPTV VLAN.)
-        struct igmpmsg *msg = (struct igmpmsg *)recv_buf;
+        struct igmpmsg *msg;
         struct IfDesc *inVIF;
+        bool wrongVif;
 
-        if (src == 0 || dst == 0) {
-            my_log(LOG_WARNING, 0, "kernel request not accurate");
+        if (recvlen < (int)sizeof(struct igmpmsg))
+            return;
+        msg = (struct igmpmsg *)recv_buf;
+        src = msg->im_src.s_addr;
+        dst = msg->im_dst.s_addr;
+
+        if (src == 0 || dst == 0 || !IN_MULTICAST(ntohl(dst))) {
+            my_log(LOG_DEBUG, 0, "Ignoring invalid kernel upcall (%s -> %s)",
+                   inetFmt(src, s1), inetFmt(dst, s2));
             return;
         }
-        if (msg->im_msgtype != IGMPMSG_NOCACHE) {
+        if (linkLocalGroup(dst)) {
+            my_log(LOG_DEBUG, 0, "Ignoring kernel upcall for link-local group %s",
+                   inetFmt(dst, s1));
+            return;
+        }
+        if (msg->im_msgtype != IGMPMSG_NOCACHE && msg->im_msgtype != IGMPMSG_WRONGVIF) {
             my_log(LOG_DEBUG, 0, "Ignoring kernel message type %d for %s from %s",
                    msg->im_msgtype, inetFmt(dst, s1), inetFmt(src, s2));
             return;
         }
+        wrongVif = (msg->im_msgtype == IGMPMSG_WRONGVIF);
         inVIF = getIfByVifIndex(msg->im_vif);
         if (inVIF == NULL || inVIF->state != IF_STATE_UPSTREAM) {
             my_log(LOG_DEBUG, 0, "Multicast from %s to %s arrived on %s, not an upstream interface. Ignoring.",
@@ -157,39 +160,53 @@ void acceptIgmp(int recvlen) {
             return;
         }
         if (!isAdressValidForIf(inVIF, src)) {
-            my_log(LINKLOCAL_SRC(src) ? LOG_INFO : LOG_WARNING, 0,
-                   "The source address %s for group %s is not in any allowed network (altnet) of upstream %s.",
-                   inetFmt(src, s1), inetFmt(dst, s2), inVIF->Name);
+            if (!wrongVif) {
+                my_log(LINKLOCAL_SRC(src) ? LOG_INFO : LOG_WARNING, 0,
+                       "The source address %s for group %s is not in any allowed network (altnet) of upstream %s.",
+                       inetFmt(src, s1), inetFmt(dst, s2), inVIF->Name);
+            }
             return;
         }
-        my_log(LOG_DEBUG, 0, "Route activate request from %s to %s on %s (VIF %d)",
+        my_log(LOG_DEBUG, 0, "Route %s request from %s to %s on %s (VIF %d)",
+               wrongVif ? "wrong-vif" : "activate",
                inetFmt(src, s1), inetFmt(dst, s2), inVIF->Name, (int)inVIF->index);
-        activateRoute(dst, src, inVIF->index);
+        activateRoute(dst, src, (int)inVIF->index, wrongVif);
         return;
     }
 
-    iphdrlen  = ip->ip_hl << 2;
-    ipdatalen = ip_data_len(ip);
-
-    if (iphdrlen + ipdatalen != recvlen) {
+    iphdrlen = ip->ip_hl << 2;
+    if (iphdrlen < MIN_IP_HEADER_LEN || iphdrlen > recvlen) {
         my_log(LOG_WARNING, 0,
-            "received packet from %s shorter (%u bytes) than hdr+data length (%u+%u)",
+            "received packet from %s with invalid IP header length (%d, recvlen %d)",
+            inetFmt(src, s1), iphdrlen, recvlen);
+        return;
+    }
+    ipdatalen = ip_data_len(ip);
+    if (ipdatalen < 0 || iphdrlen + ipdatalen != recvlen) {
+        my_log(LOG_WARNING, 0,
+            "received packet from %s length mismatch (recv %d vs hdr %d + data %d)",
             inetFmt(src, s1), recvlen, iphdrlen, ipdatalen);
         return;
     }
 
     igmp = (struct igmp *)(recv_buf + iphdrlen);
-    if ((ipdatalen < IGMP_MINLEN) ||
-        (igmp->igmp_type == IGMP_V3_MEMBERSHIP_REPORT && ipdatalen <= IGMPV3_MINLEN)) {
+    if (ipdatalen < IGMP_MINLEN ||
+        (igmp->igmp_type == IGMP_V3_MEMBERSHIP_REPORT && ipdatalen < IGMPV3_REPORT_MINLEN)) {
         my_log(LOG_WARNING, 0,
-            "received IP data field too short (%u bytes) for IGMP, from %s",
+            "received IP data field too short (%d bytes) for IGMP, from %s",
             ipdatalen, inetFmt(src, s1));
+        return;
+    }
+
+    if (inetChksum((uint16_t *)igmp, ipdatalen) != 0) {
+        my_log(LOG_WARNING, 0,
+            "received IGMP packet with bad checksum from %s", inetFmt(src, s1));
         return;
     }
 
     my_log(LOG_NOTICE, 0, "RECV %s from %-15s to %s",
         igmpPacketKind(igmp->igmp_type, igmp->igmp_code),
-        inetFmt(src, s1), inetFmt(dst, s2) );
+        inetFmt(src, s1), inetFmt(dst, s2));
 
     switch (igmp->igmp_type) {
     case IGMP_V1_MEMBERSHIP_REPORT:
@@ -199,28 +216,53 @@ void acceptIgmp(int recvlen) {
             igmp->igmp_type == IGMP_V1_MEMBERSHIP_REPORT ? 1 : 2);
         return;
 
-    case IGMP_V3_MEMBERSHIP_REPORT:
+    case IGMP_V3_MEMBERSHIP_REPORT: {
+        const uint8_t *p;
+        size_t rem;
+
         igmpv3 = (struct igmpv3_report *)(recv_buf + iphdrlen);
-        grec = &igmpv3->igmp_grec[0];
         ngrec = ntohs(igmpv3->igmp_ngrec);
+        p = (const uint8_t *)igmpv3 + sizeof(*igmpv3);
+        rem = (size_t)ipdatalen - sizeof(*igmpv3);
+
         while (ngrec--) {
-            if ((uint8_t *)igmpv3 + ipdatalen < (uint8_t *)grec + sizeof(*grec))
+            size_t reclen;
+            if (rem < sizeof(struct igmpv3_grec)) {
+                my_log(LOG_WARNING, 0, "truncated IGMPv3 group record header from %s",
+                       inetFmt(src, s1));
                 break;
+            }
+            grec = (const struct igmpv3_grec *)p;
             group = grec->grec_mca.s_addr;
             nsrcs = ntohs(grec->grec_nsrcs);
+            reclen = sizeof(*grec) + ((size_t)nsrcs + (size_t)grec->grec_auxwords) * 4;
+            if (rem < reclen) {
+                my_log(LOG_WARNING, 0, "truncated IGMPv3 group record body from %s",
+                       inetFmt(src, s1));
+                break;
+            }
+
             switch (grec->grec_type) {
             case IGMPV3_MODE_IS_INCLUDE:
+                // RFC 3376 6.4.1: IS_IN({}) is an empty current-state report, not a leave
+                if (nsrcs > 0)
+                    acceptGroupReport(src, group, 3);
+                break;
             case IGMPV3_CHANGE_TO_INCLUDE:
-                if (nsrcs == 0) {
+                if (nsrcs == 0)
                     acceptLeaveMessage(src, group);
-                    break;
-                } /* else fall through */
+                else
+                    acceptGroupReport(src, group, 3);
+                break;
             case IGMPV3_MODE_IS_EXCLUDE:
             case IGMPV3_CHANGE_TO_EXCLUDE:
             case IGMPV3_ALLOW_NEW_SOURCES:
                 acceptGroupReport(src, group, 3);
                 break;
             case IGMPV3_BLOCK_OLD_SOURCES:
+                // RFC 3376 5.1: INCLUDE({S}) -> INCLUDE({}) sends BLOCK({S}); query to check
+                if (nsrcs > 0)
+                    acceptBlockSources(src, group);
                 break;
             default:
                 my_log(LOG_INFO, 0,
@@ -229,10 +271,11 @@ void acceptIgmp(int recvlen) {
                     inetFmt(group, s3));
                 break;
             }
-            grec = (struct igmpv3_grec *)
-                (&grec->grec_src[nsrcs] + grec->grec_auxwords * 4);
+            p += reclen;
+            rem -= reclen;
         }
         return;
+    }
 
     case IGMP_V2_LEAVE_GROUP:
         group = igmp->igmp_group.s_addr;
@@ -251,7 +294,6 @@ void acceptIgmp(int recvlen) {
         return;
     }
 }
-
 
 /*
  * Construct an IGMP message in the output packet buffer.  The caller may
@@ -286,15 +328,10 @@ static void buildIgmp(uint32_t src, uint32_t dst, int type, int code, uint32_t g
     igmp->igmp_cksum        = 0;
     igmp->igmp_cksum        = inetChksum((unsigned short *)igmp,
                                          IGMP_MINLEN + datalen);
-
 }
 
 /*
- * Call build_igmp() to build an IGMP message in the output packet buffer.
- * Then send the message from the interface with IP address 'src' to
- * destination 'dst'. If struct ip_mreqn is present on the target OS, it is
- * used instead of 'src' to select the sending interface. 'src' is still used
- * as the source IP.
+ * Build and send an IGMP message from interface 'ifidx' / IP 'src' to 'dst'.
  */
 void sendIgmp(uint32_t src, uint32_t dst, int type, int code, uint32_t group, int datalen, int ifidx) {
     struct sockaddr_in sdst;
@@ -328,11 +365,10 @@ void sendIgmp(uint32_t src, uint32_t dst, int type, int code, uint32_t group, in
                 inetFmt(dst, s1), inetFmt(src, s2));
     }
 
-    if(setigmpsource) {
+    if (setigmpsource) {
         if (setloop) {
             k_set_loop(false);
         }
-        // Restore original...
         k_set_if(INADDR_ANY, 0);
     }
 

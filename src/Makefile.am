@@ -1,3 +1,4 @@
+AM_CFLAGS = -fno-strict-aliasing
 sbin_PROGRAMS = igmpproxy
 igmpproxy_SOURCES = \
 	callout.c \

@@ -13,7 +13,12 @@ String.prototype.format = function() {
   });
 };
 global._ = s => s;
-global.E = (tag, attrs, kids) => ({ tag, kids });
+global.E = (tag, attrs, kids) => {
+  if (typeof attrs === 'string' || typeof kids === 'string') {
+    throw new Error(`Unsafe scalar string child passed to E('${tag}'): innerHTML XSS vector`);
+  }
+  return { tag, attrs, kids };
+};
 global.L = { resolveDefault: p => p, toArray: v => v == null ? [] : Array.isArray(v) ? v : String(v).split(/\s+/).filter(x => x) };
 const rpc = { declare: () => () => Promise.resolve({}) };
 const baseclass = { extend: o => o };
@@ -96,5 +101,27 @@ const lim = mod.analyze([{ ts: ts(30), ev: 'device_limit', group: '239.9.9.9', i
 const limOk = lim.length === 2 && lim.some(i => /iot-cam asked for more than 20 groups/.test(i.text)) && lim.some(i => /group limit \(2048\)/.test(i.text));
 if (!limOk) console.log('limit issues', lim);
 ok = ok && limOk;
+
+// XSS & parser hardening checks:
+// 1. E() throws if scalar string passed; channel() & issueBox() must wrap dynamic strings in arrays
+const xssNode = mod.channel('239.1.1.1', { '239.1.1.1': '<img src=x onerror=alert(1)>' });
+const xssBox = mod.issueBox(lim, 24);
+ok = ok && xssNode.tag === 'span' && Array.isArray(xssNode.kids[0].kids) && xssBox.tag === 'div';
+
+// 2. Comma inside #EXTINF title & invalid octets / link-local exclusion
+const ch2 = mod.parseChannels('#EXTM3U\n#EXTINF:-1 tvg-name="News, 1",News, Live HD\nrtp://@239.1.2.3:5000\n239.999.1.1 BadOctet\n');
+ok = ok && ch2['239.1.2.3'] === 'News, Live HD' && !ch2['239.999.1.1'];
+const wl2 = mod.whitelistFromChannels({ '224.0.0.251': 'mDNS', '239.999.1.1': 'bad', '239.5.6.7': 'TV' });
+ok = ok && JSON.stringify(wl2) === JSON.stringify(['239.5.6.0/24']);
+
+// 3. Normal channel surfing (zap A -> B -> A within 60 s) must not trigger false black-screen alarm
+const surfEv = [
+  { ts: ts(10), ev: 'join', group: '239.1.1.1', if: 'br-lan', host: '192.168.1.50' },
+  { ts: ts(20), ev: 'forward_stop', group: '239.1.1.1', if: 'br-lan', host: '192.168.1.50', reason: 'fast_leave' },
+  { ts: ts(20), ev: 'join', group: '239.1.1.2', if: 'br-lan', host: '192.168.1.50' },
+  { ts: ts(35), ev: 'join', group: '239.1.1.1', if: 'br-lan', host: '192.168.1.50' }
+];
+ok = ok && mod.analyze(surfEv, {}, {}, 24).length === 0;
+
 console.log(ok ? 'LuCI helper tests passed' : 'LuCI helper tests FAILED');
 process.exit(ok ? 0 : 1);

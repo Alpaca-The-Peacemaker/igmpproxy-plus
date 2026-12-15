@@ -150,13 +150,15 @@ def expect(qv, mode, name, hosts, leaver, r):
         last = r.get("stayer_last_s")
         if r.get("stayer_gap_s") is None or r["stayer_gap_s"] > 0.2:
             problems.append(f"mute box lost the stream at the leave (gap {r.get('stayer_gap_s')} s)")
-        elif last is None or last > GMI_S + 2:
-            problems.append(f"mute box kept the stream past the membership timeout ({last} s)")
+        elif last is None or last < 5.0 or last > GMI_S + 2:
+            problems.append(f"mute box stream duration unexpected ({last} s, expected ~5..{GMI_S + 2} s)")
         return problems
     if leaver:
-        if r.get("stop_s") is None or r["stop_s"] > 3.0:
-            if len(hosts) == 1:
-                problems.append(f"stream did not stop after leave ({r.get('stop_s')} s)")
+        if len(hosts) == 1:
+            fast_v3 = (qv == 3 and hosts.get(leaver) == 3 and mode in ("on", "auto"))
+            max_stop = 0.5 if fast_v3 else 3.0
+            if r.get("stop_s") is None or r["stop_s"] > max_stop:
+                problems.append(f"stream did not stop in <= {max_stop}s after leave ({r.get('stop_s')} s)")
         if len(hosts) > 1:
             # a channel must keep flowing while any other known box watches it
             limit = 0.2

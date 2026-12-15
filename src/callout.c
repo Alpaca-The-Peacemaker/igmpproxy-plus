@@ -90,6 +90,21 @@ int timer_nextTimer(msec_t now) {
 }
 
 /**
+ * Removes every pending callout that would call 'action'.
+ */
+void timer_clearByFunc(timer_f action) {
+    struct timeOutQueue **pp = &queue, *p;
+    while ((p = *pp) != NULL) {
+        if (p->func == action) {
+            *pp = p->next;
+            free(p);
+        } else {
+            pp = &p->next;
+        }
+    }
+}
+
+/**
  * Inserts a timer firing in 'delay' milliseconds.
  */
 int timer_setTimer(int delay, timer_f action, void *data) {

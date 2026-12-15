@@ -20,8 +20,18 @@ function validateRange(min, max, unit) {
 	};
 }
 
+function validCidr4(x) {
+	var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(x || '');
+	if (!m)
+		return false;
+	for (var i = 1; i <= 4; i++)
+		if (+m[i] > 255)
+			return false;
+	return +m[5] <= 32;
+}
+
 /* Channel names: a list the user loads or pastes, kept in /etc. */
-function channelSection(text) {
+function channelSection(text, chanNets) {
 	var ta = E('textarea', {
 		'class': 'cbi-input-textarea', 'wrap': 'off', 'spellcheck': 'false',
 		'style': 'width:100%;min-height:12em;font-family:monospace',
@@ -45,11 +55,14 @@ function channelSection(text) {
 
 	var save = E('button', { 'class': 'cbi-button cbi-button-save', 'click': ui.createHandlerFn(this, function() {
 		return common.saveChannels(ta.value).then(function() {
-			ui.addNotification(null, E('p', _('Channel names saved: %d.').format(Object.keys(common.parseChannels(ta.value)).length)), 'info');
+			var parsed = common.parseChannels(ta.value);
+			var freshNets = common.whitelistFromChannels(parsed);
+			chanNets.splice.apply(chanNets, [0, chanNets.length].concat(freshNets));
+			ui.addNotification(null, E('p', {}, [ _('Channel names saved: %d.').format(Object.keys(parsed).length) ]), 'info');
 		}).catch(function(e) {
-			ui.addNotification(null, E('p', _('Could not save the channel names: %s').format(e.message)), 'danger');
+			ui.addNotification(null, E('p', {}, [ _('Could not save the channel names: %s').format(e.message || String(e)) ]), 'danger');
 		});
-	}) }, _('Save channel names'));
+	}) }, [ _('Save channel names') ]);
 
 	var allow = E('button', { 'class': 'cbi-button', 'style': 'margin-left:.5em',
 		'title': _('Set the group whitelist of the upstream interface to the networks of this channel list'),
@@ -57,7 +70,7 @@ function channelSection(text) {
 			var nets = common.whitelistFromChannels(common.parseChannels(ta.value));
 			var ups = uci.sections('igmpproxy', 'phyint').filter(function(s) { return s.direction == 'upstream'; });
 			if (!nets.length || !ups.length) {
-				ui.addNotification(null, E('p', !nets.length ? _('The channel list is empty.') : _('There is no upstream interface.')), 'warning');
+				ui.addNotification(null, E('p', {}, [ !nets.length ? _('The channel list is empty.') : _('There is no upstream interface.') ]), 'warning');
 				return;
 			}
 			if (!confirm(_('Only groups in these networks will be requested from the provider:\n\n%s\n\nEverything else (smart home discovery and so on) stays local. Careful: set-top boxes may also need groups that are not in a channel list (programme guide, software updates). If something stops working, remove the whitelist under Interfaces > Edit > Filters.\n\nContinue?').format(nets.join('\n'))))
@@ -65,24 +78,19 @@ function channelSection(text) {
 			ups.forEach(function(s) { uci.set('igmpproxy', s['.name'], 'whitelist', nets); });
 			return uci.save().then(function() {
 				ui.changes.init();
-				ui.addNotification(null, E('p', _('Whitelist of %d network(s) prepared for the upstream interface. Press "Save & Apply" to activate it.').format(nets.length)), 'info');
+				ui.addNotification(null, E('p', {}, [ _('Whitelist of %d network(s) prepared for the upstream interface. Press "Save & Apply" to activate it.').format(nets.length) ]), 'info');
 			});
-		}) }, _('Allow only these channels upstream'));
+		}) }, [ _('Allow only these channels upstream') ]);
 
 	return E('div', { 'class': 'cbi-section' }, [
-		E('h3', {}, _('Channel names')),
-		E('div', { 'class': 'cbi-section-descr' }, _('Load or paste your provider\'s channel list to see channel names instead of multicast addresses on the Status and Events pages. Accepted: M3U/M3U8 playlists (rtp://, udp:// or udpxy http://.../rtp/ links) and plain lines such as "239.1.1.1 RTP 1" or "RTP 1,239.1.1.1". Lists for most providers are maintained by users in forums; this package does not ship any. Stored in %s and kept across upgrades. This button saves only the list; the settings above have their own Save.').format(common.CHANNELS)),
+		E('h3', {}, [ _('Channel names') ]),
+		E('div', { 'class': 'cbi-section-descr' }, [ _('Load or paste your provider\'s channel list to see channel names instead of multicast addresses on the Status and Events pages. Accepted: M3U/M3U8 playlists (rtp://, udp:// or udpxy http://.../rtp/ links) and plain lines such as "239.1.1.1 RTP 1" or "RTP 1,239.1.1.1". Lists for most providers are maintained by users in forums; this package does not ship any. Stored in %s and kept across upgrades. This button saves only the list; the settings above have their own Save.').format(common.CHANNELS) ]),
 		E('div', { 'style': 'margin:.5em 0' }, [ file ]),
 		ta,
 		E('div', { 'style': 'margin-top:.5em' }, [ save, allow, info ])
 	]);
 }
 
-/*
- * "Add a TV network": a second upstream for providers that deliver TV on
- * their own VLAN. Only stages UCI changes; nothing is applied until
- * Save & Apply.
- */
 function tvNetworkSection(chanNets, allNets) {
 	var open = function() {
 		var used = uci.sections('igmpproxy', 'phyint').map(function(p) { return p.network; });
@@ -95,13 +103,13 @@ function tvNetworkSection(chanNets, allNets) {
 		};
 
 		if (!nets.length) {
-			ui.addNotification(null, E('p', _('Every network is already used by the IGMP proxy. Create the TV VLAN interface first (Network > Interfaces).')), 'warning');
+			ui.addNotification(null, E('p', {}, [ _('Every network is already used by the IGMP proxy. Create the TV VLAN interface first (Network > Interfaces).') ]), 'warning');
 			return;
 		}
 
-		var netSel = E('select', { 'class': 'cbi-input-select' }, nets.map(function(n) { return E('option', { 'value': n }, n); }));
-		var zoneSel = E('select', { 'class': 'cbi-input-select' }, [ E('option', { 'value': '' }, _('none')) ].concat(
-			zones.map(function(z) { return E('option', { 'value': z.name }, z.name); })));
+		var netSel = E('select', { 'class': 'cbi-input-select' }, nets.map(function(n) { return E('option', { 'value': n }, [ n ]); }));
+		var zoneSel = E('select', { 'class': 'cbi-input-select' }, [ E('option', { 'value': '' }, [ _('none') ]) ].concat(
+			zones.map(function(z) { return E('option', { 'value': z.name }, [ z.name ]); })));
 		var syncZone = function() { zoneSel.value = zoneOf(netSel.value); };
 		netSel.addEventListener('change', syncZone);
 		syncZone();
@@ -110,21 +118,21 @@ function tvNetworkSection(chanNets, allNets) {
 		var notOthers = E('input', { 'type': 'checkbox', 'disabled': chanNets.length ? null : '' });
 
 		ui.showModal(_('Add a TV network'), [
-			E('p', {}, _('For providers that deliver TV on its own VLAN or interface, next to the internet one. The proxy then requests streams on both upstream interfaces, each limited by its own filters.')),
-			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, _('TV network')), E('div', { 'class': 'cbi-value-field' }, netSel) ]),
-			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, _('Firewall zone')), E('div', { 'class': 'cbi-value-field' }, zoneSel) ]),
-			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, _('Stream sources')), E('div', { 'class': 'cbi-value-field' }, [ srcIn,
-				E('div', { 'class': 'cbi-value-description' }, _('Networks the TV streams come from, separated by spaces. Ask your provider or use 0.0.0.0/0 (anywhere).')) ]) ]),
-			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, _('Channels')), E('div', { 'class': 'cbi-value-field' }, [
+			E('p', {}, [ _('For providers that deliver TV on its own VLAN or interface, next to the internet one. The proxy then requests streams on both upstream interfaces, each limited by its own filters.') ]),
+			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, [ _('TV network') ]), E('div', { 'class': 'cbi-value-field' }, [ netSel ]) ]),
+			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, [ _('Firewall zone') ]), E('div', { 'class': 'cbi-value-field' }, [ zoneSel ]) ]),
+			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, [ _('Stream sources') ]), E('div', { 'class': 'cbi-value-field' }, [ srcIn,
+				E('div', { 'class': 'cbi-value-description' }, [ _('Networks the TV streams come from, separated by spaces. Ask your provider or use 0.0.0.0/0 (anywhere).') ]) ]) ]),
+			E('div', { 'class': 'cbi-value' }, [ E('label', { 'class': 'cbi-value-title' }, [ _('Channels') ]), E('div', { 'class': 'cbi-value-field' }, [
 				E('label', {}, [ onlyCh, ' ', _('Request only the channels of my channel list on this network') ]), E('br'),
 				E('label', {}, [ notOthers, ' ', _('Do not request these channels on the other upstream interfaces') ]),
-				chanNets.length ? '' : E('div', { 'class': 'cbi-value-description' }, _('Load a channel list under Channel names to use these options.')) ]) ]),
+				chanNets.length ? '' : E('div', { 'class': 'cbi-value-description' }, [ _('Load a channel list under Channel names to use these options.') ]) ]) ]),
 			E('div', { 'class': 'right' }, [
-				E('button', { 'class': 'btn', 'click': ui.hideModal }, _('Cancel')), ' ',
+				E('button', { 'class': 'btn', 'click': ui.hideModal }, [ _('Cancel') ]), ' ',
 				E('button', { 'class': 'btn cbi-button-action', 'click': ui.createHandlerFn(this, function() {
 					var src = (srcIn.value || '').split(/[\s,]+/).filter(function(x) { return x; });
-					if (!src.length || src.some(function(x) { return !/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(x); })) {
-						ui.addNotification(null, E('p', _('Stream sources must be networks such as 10.0.0.0/8 or 0.0.0.0/0.')), 'warning');
+					if (!src.length || src.some(function(x) { return !validCidr4(x); })) {
+						ui.addNotification(null, E('p', {}, [ _('Stream sources must be valid IPv4 networks such as 10.0.0.0/8 or 0.0.0.0/0.') ]), 'warning');
 						return;
 					}
 					var sid = uci.add('igmpproxy', 'phyint');
@@ -147,15 +155,15 @@ function tvNetworkSection(chanNets, allNets) {
 						ui.hideModal();
 						window.location.reload();
 					});
-				}) }, _('Add'))
+				}) }, [ _('Add') ])
 			])
 		]);
 	};
 
 	return E('div', { 'class': 'cbi-section' }, [
-		E('h3', {}, _('TV on its own network')),
-		E('div', { 'class': 'cbi-section-descr' }, _('Some providers deliver TV on a separate VLAN or interface. This adds it as a second upstream interface; nothing changes until you press Save & Apply.')),
-		E('button', { 'class': 'cbi-button cbi-button-add', 'click': ui.createHandlerFn(this, open) }, _('Add a TV network…'))
+		E('h3', {}, [ _('TV on its own network') ]),
+		E('div', { 'class': 'cbi-section-descr' }, [ _('Some providers deliver TV on a separate VLAN or interface. This adds it as a second upstream interface; nothing changes until you press Save & Apply.') ]),
+		E('button', { 'class': 'cbi-button cbi-button-add', 'click': ui.createHandlerFn(this, open) }, [ _('Add a TV network…') ])
 	]);
 }
 
@@ -231,21 +239,32 @@ return view.extend({
 		o.datatype = 'range(1,7)';
 		o.placeholder = '2';
 
-		o = s.taboption('querier', form.Value, 'query_interval', _('Query interval'),
+		var qiOpt = s.taboption('querier', form.Value, 'query_interval', _('Query interval'),
 			_('Seconds between general queries on downstream interfaces.'));
-		o.datatype = 'range(2,3600)';
-		o.placeholder = '125';
+		qiOpt.datatype = 'range(2,3600)';
+		qiOpt.placeholder = '125';
 
 		o = s.taboption('querier', form.Value, 'query_response_interval', _('Query response interval'),
-			_('Seconds hosts may wait before answering a general query (max 25.5).'));
+			_('Seconds hosts may wait before answering a general query (max 25.5, must be smaller than Query interval).'));
 		o.datatype = 'ufloat';
 		o.placeholder = '10';
-		o.validate = validateRange(1, 25.5, 's');
+		o.validate = function(section_id, value) {
+			var r = validateRange(1, 25.5, 's')(section_id, value);
+			if (r !== true)
+				return r;
+			var qri = (value == null || value === '') ? 10 : +value;
+			var qiRaw = qiOpt.formvalue(section_id);
+			var qi = (qiRaw == null || qiRaw === '') ? +(uci.get('igmpproxy', section_id, 'query_interval') || 125) : +qiRaw;
+			if (!isNaN(qi) && qri >= qi)
+				return _('Must be smaller than Query interval (%s s)').format(qi);
+			return true;
+		};
 
 		o = s.taboption('querier', form.Value, 'startup_query_interval', _('Startup query interval'),
 			_('Seconds between the general queries sent at startup. Default: query interval / 4.'));
 		o.datatype = 'ufloat';
 		o.placeholder = '31.25';
+		o.validate = validateRange(1, 3600, 's');
 
 		o = s.taboption('querier', form.Value, 'startup_query_count', _('Startup query count'),
 			_('Default: robustness.'));
@@ -254,7 +273,7 @@ return view.extend({
 
 		o = s.taboption('advanced', form.Value, 'host_limit', _('Tracked hosts limit'),
 			_('Hosts tracked per group per interface. Above it, auto fast leave falls back to the RFC check.'));
-		o.datatype = 'range(0,65535)';
+		o.datatype = 'range(1,65535)';
 		o.placeholder = '256';
 
 		o = s.taboption('advanced', form.Value, 'max_groups', _('Group limit'),
@@ -279,6 +298,13 @@ return view.extend({
 			_('/tmp is RAM: cleared on reboot, never wears the flash. Point it to a USB stick to keep it across reboots.'));
 		o.placeholder = '/tmp/igmpproxy-events.jsonl';
 		o.depends('event_log', '1');
+		o.validate = function(section_id, value) {
+			if (value == null || value === '')
+				return true;
+			if (!/^\/[A-Za-z0-9._\/-]+$/.test(value) || /\/\.\.(\/|$)|\/\.(\/|$)/.test(value))
+				return _('Must be a valid absolute file path without spaces or ".."');
+			return true;
+		};
 
 		o = s.taboption('advanced', form.Value, 'event_log_size', _('Event log size (KiB)'),
 			_('When the file reaches this size it is renamed to .1 and a new one starts, so at most twice this is kept. 1024 KiB holds about one to two days on a typical home network.'));
@@ -308,7 +334,7 @@ return view.extend({
 
 		/* ---- Interfaces --------------------------------------------- */
 		s = m.section(form.GridSection, 'phyint', _('Interfaces'),
-			_('One upstream interface (towards the multicast source) and one or more downstream interfaces. Per interface leave settings override the general ones.'));
+			_('One upstream interface (towards the multicast source) and one or more downstream interfaces, or querier-only networks. Per interface leave settings override the general ones.'));
 		s.anonymous = true;
 		s.addremove = true;
 		s.sortable = true;
@@ -326,11 +352,11 @@ return view.extend({
 		o.nocreate = true;
 		o.rmempty = false;
 
-		o = s.taboption('general', form.ListValue, 'direction', _('Direction'));
-		o.value('upstream', _('Upstream'));
-		o.value('downstream', _('Downstream'));
-		o.value('querier', _('Querier only (no forwarding)'));
-		o.rmempty = false;
+		var dirOpt = s.taboption('general', form.ListValue, 'direction', _('Direction'));
+		dirOpt.value('upstream', _('Upstream'));
+		dirOpt.value('downstream', _('Downstream'));
+		dirOpt.value('querier', _('Querier only (no forwarding)'));
+		dirOpt.rmempty = false;
 
 		o = s.taboption('general', widgets.ZoneSelect, 'zone', _('Firewall zone'),
 			_('Adds the IGMP and multicast forwarding firewall rules for this zone.'));
@@ -397,6 +423,7 @@ return view.extend({
 		o.datatype = 'range(1,7200)';
 		o.placeholder = _('computed');
 		o.depends('direction', 'downstream');
+		o.depends('direction', 'querier');
 		o.modalonly = true;
 
 		o = s.taboption('filters', form.DynamicList, 'altnet', _('Allowed source networks'),
@@ -414,7 +441,6 @@ return view.extend({
 		o.datatype = 'cidr4';
 		o.modalonly = true;
 
-		/* simple choice over the options above (declared last, so it wins) */
 		o = s.taboption('general', form.ListValue, '_policy', _('What this network may request'),
 			_('Only the channel list: the provider is only asked for streams in the networks of your channel list (Settings > Channel names); set-top boxes may also need groups outside it (programme guide, updates), so check the TV afterwards. Nothing: this network only gets queries so its switches deliver multicast to the right ports (querier only, nothing is forwarded). Custom: the whitelist and blacklist on the Filters tab.'));
 		o.value('all', _('Everything (no filter)'));
@@ -435,7 +461,14 @@ return view.extend({
 			return { all: _('everything'), channels: _('channel list'), none: _('nothing (querier)'), custom: _('custom') }[this.cfgvalue(sid)];
 		};
 		o.write = function(sid, v) {
+			var wasDir = uci.get('igmpproxy', sid, 'direction');
+			var formDir = dirOpt.formvalue(sid) || wasDir;
 			if (v == 'none') {
+				// If user explicitly switched Direction from querier -> downstream, honour that instead of snapping back to querier
+				if (wasDir == 'querier' && formDir == 'downstream') {
+					uci.set('igmpproxy', sid, 'direction', 'downstream');
+					return;
+				}
 				uci.set('igmpproxy', sid, 'direction', 'querier');
 				return;
 			}
@@ -454,7 +487,7 @@ return view.extend({
 
 		return m.render().then(function(node) {
 			node.appendChild(tvNetworkSection(chanNets, allNets));
-			node.appendChild(channelSection(channelText));
+			node.appendChild(channelSection(channelText, chanNets));
 			return node;
 		});
 	}

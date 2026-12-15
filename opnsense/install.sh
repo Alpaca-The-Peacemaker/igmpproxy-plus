@@ -6,20 +6,12 @@
 #   sh install-opnsense.sh uninstall   go back to the stock IGMP Proxy plugin
 #   sh install-opnsense.sh backup      only save a backup
 #   sh install-opnsense.sh status      show what is installed and the saved backup
-#
-# Every install first saves /conf/config.xml and the list of installed IGMP
-# proxy packages to /conf/igmpproxy-plus-backup. Settings of the stock plugin
-# are imported once and left in place, so the stock plugin finds them again
-# after a rollback. OPNsense also keeps its own configuration history under
-# System > Configuration > History.
-# Packages: https://github.com/Alpaca-The-Peacemaker/igmpproxy-plus/releases
 
 set -e
 
 REPO=Alpaca-The-Peacemaker/igmpproxy-plus
 RELEASES=https://github.com/$REPO/releases
 URL=${IGMPPROXY_PLUS_URL:-$RELEASES/latest/download}
-TMP=/tmp/igmpproxy-plus
 BACKUP=/conf/igmpproxy-plus-backup
 SELF=/usr/local/sbin/igmpproxy-plus-install
 IMPORT=/usr/local/opnsense/scripts/OPNsense/IGMPProxyPlus/import_stock.php
@@ -31,6 +23,9 @@ die() { echo "igmpproxy-plus: error: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run this as root"
 [ -f /usr/local/opnsense/version/core ] || die "this does not look like OPNsense"
 
+TMP=$(mktemp -d /tmp/igmpproxy-plus.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
 ABI=$(pkg config abi)                         # FreeBSD:15:amd64
 DAEMON_PKG=igmpproxy-plus-$(echo "$ABI" | tr ':' '-').pkg
 PLUGIN_PKG=os-igmp-proxy-plus.pkg
@@ -39,8 +34,11 @@ installed() { pkg info -e "$1" 2>/dev/null; }
 version() { pkg query '%v' "$1" 2>/dev/null || true; }
 running() { pgrep -qx igmpproxy-plus; }
 stock_running() { pgrep -qx igmpproxy; }
+stock_configured() {
+	grep -q '<igmpproxy>' /conf/config.xml 2>/dev/null &&
+	sed -n '/<igmpproxy>/,/<\/igmpproxy>/p' /conf/config.xml | grep -q '<igmpentry>'
+}
 
-# wait up to 10 s for <check> to succeed
 wait_for() {
 	i=0
 	until "$1"; do
@@ -52,7 +50,6 @@ wait_for() {
 
 was_running() { [ "$(cat "$BACKUP/was_running" 2>/dev/null)" = 1 ]; }
 
-# roll back after a failed install; always exits non-zero
 rollback_and_exit() {
 	do_rollback || true
 	exit 1
@@ -63,17 +60,13 @@ fetch_pkg() {
 	fetch -q -o "$TMP/$2" "$1/$2" || { rm -f "$TMP/$2"; return 1; }
 }
 
-# verify <base-url> <file>... : compare the downloads with the release's
-# SHA256SUMS. Returns 1 on a mismatch, 2 when the release has no SHA256SUMS.
-# This catches corrupted or altered downloads; it cannot help if the
-# release itself was replaced, since SHA256SUMS comes from the same place.
 verify() {
 	base=$1
 	shift
 	rm -f "$TMP/SHA256SUMS"
 	fetch_pkg "$base" SHA256SUMS || return 2
 	for f in "$@"; do
-		want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUMS")
+		want=$(awk -v f="$f" '{ sub(/\r$/, ""); if ($2 == f || $2 == "*" f) { print $1; exit } }' "$TMP/SHA256SUMS")
 		got=$(sha256 -q "$TMP/$f")
 		if [ -z "$want" ] || [ "$want" != "$got" ]; then
 			say "checksum mismatch for $f (expected ${want:-no entry}, got $got)"
@@ -100,7 +93,9 @@ start_plus() {
 
 save_backup() {
 	mkdir -p "$BACKUP"
+	chmod 700 "$BACKUP"
 	cp /conf/config.xml "$BACKUP/config.xml"
+	chmod 600 "$BACKUP/config.xml"
 	{
 		installed os-igmp-proxy && echo "stock $(version os-igmp-proxy)"
 		installed os-igmp-proxy-plus && echo "plus $(version igmpproxy-plus) $(version os-igmp-proxy-plus)"
@@ -109,7 +104,7 @@ save_backup() {
 	[ -s "$BACKUP/previous" ] || echo "none" > "$BACKUP/previous"
 	if running || stock_running; then echo 1 > "$BACKUP/was_running"; else echo 0 > "$BACKUP/was_running"; fi
 	date > "$BACKUP/date"
-	if [ -f "$0" ] && [ "$0" != "$SELF" ]; then
+	if [ -f "$0" ] && [ "$0" != "$SELF" ] && grep -q 'Alpaca-The-Peacemaker/igmpproxy-plus' "$0" 2>/dev/null; then
 		cp "$0" "$SELF" && chmod 755 "$SELF"
 	fi
 	say "backup saved to $BACKUP (previous: $(head -n1 "$BACKUP/previous"))"
@@ -127,17 +122,27 @@ do_rollback() {
 
 	case "$kind" in
 	plus)
-		tag=v${want%%_*}       # 1.2.2_1 -> v1.2.2
+		tag=v${want%%_*}
 		vrc=0
 		got=0
 		if fetch_pkg "$RELEASES/download/$tag" "$DAEMON_PKG" && fetch_pkg "$RELEASES/download/$tag" "$PLUGIN_PKG"; then
 			got=1
 			verify "$RELEASES/download/$tag" "$DAEMON_PKG" "$PLUGIN_PKG" || vrc=$?
-			[ "$vrc" = 2 ] && say "release $tag has no SHA256SUMS (older release): installing without a checksum check"
 		fi
 		if [ "$vrc" = 1 ]; then
 			say "release $tag failed the checksum check: the installed version stays"
 			INCOMPLETE=1
+		elif [ "$vrc" = 2 ]; then
+			case "$tag" in
+			v1.[012].*)
+				say "release $tag has no SHA256SUMS (pre-1.3 release): installing without a checksum check"
+				{ pkg add -f "$TMP/$DAEMON_PKG" && pkg add -f "$TMP/$PLUGIN_PKG"; } || INCOMPLETE=1
+				;;
+			*)
+				say "could not download SHA256SUMS for release $tag: refusing unverified rollback"
+				INCOMPLETE=1
+				;;
+			esac
 		elif [ "$got" = 1 ]; then
 			if ! { pkg add -f "$TMP/$DAEMON_PKG" && pkg add -f "$TMP/$PLUGIN_PKG"; }; then
 				say "could not reinstall release $tag"
@@ -167,7 +172,7 @@ do_rollback() {
 			if pkg install -y os-igmp-proxy; then
 				/usr/local/etc/rc.configure_plugins POST_INSTALL >/dev/null 2>&1 || true
 				/usr/local/sbin/pluginctl -s igmpproxy restart >/dev/null 2>&1 || say "restarting the stock igmpproxy failed"
-				if was_running && ! wait_for stock_running; then
+				if was_running && stock_configured && ! wait_for stock_running; then
 					say "the stock igmpproxy is installed but not running. Check Services > IGMP Proxy"
 					INCOMPLETE=1
 				fi
@@ -181,7 +186,6 @@ do_rollback() {
 		die "unknown backup state '$kind'"
 		;;
 	esac
-	rm -rf "$TMP"
 	if [ "$INCOMPLETE" = 1 ]; then
 		say "rollback INCOMPLETE, see the messages above. The full configuration from before is in $BACKUP/config.xml"
 		return 1
@@ -200,10 +204,14 @@ do_install() {
 	vrc=0
 	verify "$URL" "$DAEMON_PKG" "$PLUGIN_PKG" || vrc=$?
 	case "$vrc" in
-		1) rm -rf "$TMP"; die "the downloaded packages do not match the release checksums (corrupted or altered download). Nothing was changed." ;;
+		1) die "the downloaded packages do not match the release checksums (corrupted or altered download). Nothing was changed." ;;
 		2) die "could not download SHA256SUMS to check the packages. Nothing was changed." ;;
 	esac
 
+	prev_plus=$(version igmpproxy-plus)
+	if [ -f "$BACKUP/previous" ] && [ -n "$prev_plus" ]; then
+		cp "$BACKUP/previous" "$BACKUP/keep_if_same"
+	fi
 	save_backup
 	FIRST=0
 	installed os-igmp-proxy-plus || FIRST=1
@@ -217,7 +225,15 @@ do_install() {
 	say "installing"
 	if ! { pkg add -f "$TMP/$DAEMON_PKG" && pkg add -f "$TMP/$PLUGIN_PKG"; } || ! installed igmpproxy-plus; then
 		say "installation failed, rolling back"
+		rm -f "$BACKUP/keep_if_same"
 		rollback_and_exit
+	fi
+
+	new_plus=$(version igmpproxy-plus)
+	if [ -f "$BACKUP/keep_if_same" ] && [ "$new_plus" = "$prev_plus" ]; then
+		mv "$BACKUP/keep_if_same" "$BACKUP/previous"
+	else
+		rm -f "$BACKUP/keep_if_same"
 	fi
 
 	if [ "$FIRST" = 1 ]; then
@@ -229,23 +245,38 @@ do_install() {
 	if grep -q '<igmpproxyplus>' /conf/config.xml && \
 	   sed -n '/<igmpproxyplus>/,/<\/igmpproxyplus>/p' /conf/config.xml | grep -q '<enabled>1</enabled>'; then
 		if [ "$act" = 1 ] || ! wait_for running; then
-			say "IGMP Proxy Plus did not start, rolling back. Log: clog /var/log/system/latest.log | grep igmpproxy"
+			say "IGMP Proxy Plus did not start, rolling back. Log: grep igmpproxy /var/log/system/latest.log"
 			rollback_and_exit
 		fi
 		say "running. Settings and status: Services > IGMP Proxy Plus"
 	else
 		say "installed. Enable it under Services > IGMP Proxy Plus and add your interfaces"
 	fi
-	rm -rf "$TMP"
 	say "installed igmpproxy-plus $(version igmpproxy-plus), plugin $(version os-igmp-proxy-plus)"
 	say "to undo: igmpproxy-plus-install rollback"
 }
 
 do_uninstall() {
 	installed os-igmp-proxy-plus || installed igmpproxy-plus || die "IGMP Proxy Plus is not installed"
+	# Preserve 'plus <ver>' in $BACKUP/previous so rollback can restore IGMP Proxy Plus if uninstall fails
 	save_backup
-	echo "stock" > "$BACKUP/previous"
-	do_rollback || exit 1
+	say "removing IGMP Proxy Plus"
+	pkill -x igmpproxy-plus 2>/dev/null || true
+	installed os-igmp-proxy-plus && pkg delete -y os-igmp-proxy-plus
+	installed igmpproxy-plus && pkg delete -y igmpproxy-plus
+	say "installing the stock os-igmp-proxy plugin"
+	if ! pkg install -y os-igmp-proxy; then
+		say "could not install os-igmp-proxy (no internet?). Undo with: igmpproxy-plus-install rollback"
+		exit 1
+	fi
+	/usr/local/etc/rc.configure_plugins POST_INSTALL >/dev/null 2>&1 || true
+	if stock_configured; then
+		/usr/local/sbin/pluginctl -s igmpproxy restart >/dev/null 2>&1 || say "restarting the stock igmpproxy failed"
+		if was_running && ! wait_for stock_running; then
+			say "stock igmpproxy is installed but not running. Check Services > IGMP Proxy, or undo with: igmpproxy-plus-install rollback"
+			exit 1
+		fi
+	fi
 	say "back on the stock IGMP Proxy plugin"
 }
 

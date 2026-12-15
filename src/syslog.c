@@ -39,16 +39,27 @@ bool Log2Stderr = false;
 
 void my_log( int Severity, int Errno, const char *FmtSt, ... )
 {
-    char LogMsg[ 128 ];
-
+    char LogMsg[ 512 ];
     va_list ArgPt;
-    unsigned Ln;
+    int n;
+    size_t Ln;
+
     va_start( ArgPt, FmtSt );
-    Ln = vsnprintf( LogMsg, sizeof( LogMsg ), FmtSt, ArgPt );
-    if( Errno > 0 )
+    n = vsnprintf( LogMsg, sizeof( LogMsg ), FmtSt, ArgPt );
+    va_end( ArgPt );
+
+    if ( n < 0 ) {
+        LogMsg[ 0 ] = '\0';
+        Ln = 0;
+    } else if ( (size_t)n >= sizeof( LogMsg ) ) {
+        Ln = sizeof( LogMsg ) - 1;
+    } else {
+        Ln = (size_t)n;
+    }
+
+    if ( Errno > 0 && Ln < sizeof( LogMsg ) - 1 )
         snprintf( LogMsg + Ln, sizeof( LogMsg ) - Ln,
                 "; Errno(%d): %s", Errno, strerror(Errno) );
-    va_end( ArgPt );
 
     if (Severity <= LogLevel) {
         if (Log2Stderr)

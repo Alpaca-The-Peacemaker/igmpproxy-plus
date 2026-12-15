@@ -46,3 +46,4 @@ struct igmpv3_report {
 #define IGMPV3_BLOCK_OLD_SOURCES 6
 
 #define IGMPV3_MINLEN 12
+#define IGMPV3_REPORT_MINLEN 8

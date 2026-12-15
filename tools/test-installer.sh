@@ -266,5 +266,29 @@ run
 check "exit code" "$(cat "$MOCK/rc")" 0
 check "plus installed" "$(ver igmpproxy-plus)" "1.0.2-r1"
 
+echo "16. install removes stock luci-app-igmpproxy first and restores it on rollback"
+setup
+echo "0.4-r1" > "$MOCK/pkgs/igmpproxy"
+echo "24.1-r1" > "$MOCK/pkgs/luci-app-igmpproxy"
+run
+check "exit code" "$(cat "$MOCK/rc")" 0
+check "stock luci removed" "$(ver luci-app-igmpproxy)" "-"
+check "plus installed" "$(ver igmpproxy-plus)" "1.0.2-r1"
+run rollback
+check "rollback exit code" "$(cat "$MOCK/rc")" 0
+check "stock back" "$(ver igmpproxy)" "0.4-r1"
+check "stock luci back" "$(ver luci-app-igmpproxy)" "0.4-r1"
+
+echo "17. rollback to a modern release (>= 1.3.0) refuses missing SHA256SUMS"
+setup
+echo "1.4.0-r1" > "$MOCK/pkgs/igmpproxy-plus"
+run
+touch "$MOCK/no_sums"
+run rollback
+rm -f "$MOCK/no_sums"
+check "exit code" "$(cat "$MOCK/rc")" 1
+check "refuses unverified" "$(grep -c "refusing unverified rollback" "$MOCK/out")" 1
+check "stays on 1.0.2" "$(ver igmpproxy-plus)" "1.0.2-r1"
+
 echo
 if [ "$FAILS" = 0 ]; then echo "all installer tests passed"; else echo "$FAILS installer checks failed"; exit 1; fi

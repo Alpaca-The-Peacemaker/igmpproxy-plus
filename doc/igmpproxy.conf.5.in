@@ -14,7 +14,7 @@ multicast daemon
 contains the configuration for the 
 .B igmpproxy
 multicast daemon. It defines which network interfaces should be
-used by the routing daemon. Each interface must be give one of the following roles:
+used by the routing daemon. Each interface must be given one of the following roles:
 .B upstream
 ,
 .BR downstream ,
@@ -46,14 +46,15 @@ querier interfaces needs no upstream interface.
 
 On
 .B disabled
-network interfaces all IGMP or multicast traffic is ignored altogether. If multiple
-IP addresses is used on one single interface (ae. eth0:1 ...), all interface
-aliases not in use should be configured as disabled.
+network interfaces all IGMP or multicast traffic is ignored altogether. Secondary IPv4
+addresses on an interface automatically contribute their subnets to that interface.
 
 Any line in the configuration file starting with
 .B #
 is treated as a comment. Keywords and parameters can be distributed over many lines.
-The configuration file has four main keywords:
+Global options must appear before the first
+.B phyint
+section:
 
 .B chroot
 .I directory
@@ -326,9 +327,9 @@ phyint settings.
 .RS
 The role of the interface. This should be either
 .B upstream
-(only one interface),
+(one or more interfaces towards multicast sources),
 .B downstream
-(one or more interfaces),
+(one or more interfaces towards receivers),
 .B querier
 (query only, nothing forwarded) or
 .B disabled
@@ -346,7 +347,7 @@ no ratelimit will be applied. This setting is optional.
 .I ttl
 .RS
 Defines the TTL threshold for the network interface. Packets with a lower TTL than the 
-threshols value will be ignored. This setting is optional, and by default the threshold is 1.
+threshold value will be ignored. This setting is optional, and by default the threshold is 1.
 .RE
 
 .B altnet

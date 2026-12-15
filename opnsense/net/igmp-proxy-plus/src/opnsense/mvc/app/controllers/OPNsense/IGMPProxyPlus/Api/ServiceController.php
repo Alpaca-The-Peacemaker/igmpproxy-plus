@@ -39,6 +39,14 @@ class ServiceController extends ApiMutableServiceControllerBase
     protected static $internalServiceName = 'igmpproxyplus';
 
     /**
+     * Reload via SIGHUP on Apply instead of restarting and interrupting streams.
+     */
+    protected function reconfigureForceRestart()
+    {
+        return 0;
+    }
+
+    /**
      * Live group table from the daemon's status socket.
      */
     public function groupsAction()
@@ -46,10 +54,9 @@ class ServiceController extends ApiMutableServiceControllerBase
         $response = (new Backend())->configdRun('igmpproxyplus groups');
         $data = json_decode((string)$response, true);
         if (!is_array($data) || isset($data['error'])) {
-            // say why: the last lines the daemon or its rc script logged
             $log = [];
             foreach (explode("\n", (string)(new Backend())->configdRun('igmpproxyplus lastlog')) as $line) {
-                $line = trim(preg_replace('/^.*\] /', '', $line));
+                $line = trim((string)preg_replace('/^.*?igmpproxy(?:-plus)?(?:\[\d+\])?:\s*/', '', $line));
                 if ($line !== '') {
                     $log[] = $line;
                 }

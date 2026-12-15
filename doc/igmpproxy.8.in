@@ -1,84 +1,120 @@
-.\" .br - line break (nothing else on the line)
-.\" .B  - bold
-.\" .I  - green or kursive (on HTML)
-.\" .TP - paragraph ? (header line, followed by indented lines)
-.\"
 .TH igmpproxy 8 "" "@PACKAGE_STRING@"
 .SH NAME
-igmpproxy \- Multicast router utilizing IGMP forwarding
+igmpproxy \- IGMPv1/v2/v3 multicast proxy with fast leave, status socket and live reload
 
 .SH SYNOPSIS
-.B igmpproxy [-h] [-n] [-d] [-v [-v]]
+.B igmpproxy
+.RB [ \-h ]
+.RB [ \-n ]
+.RB [ \-d ]
+.RB [ \-v
+.RB [ \-v ]]
 .I config-file
-
+.br
+.B igmpproxy \-t
+.I config-file
+.br
+.B igmpproxy
+.BR \-S | \-E | \-Q | \-R
+.RI [ status-socket ]
 
 .SH DESCRIPTION
 .B igmpproxy
-is a simple multicast routing daemon which uses IGMP forwarding to
-dynamically route multicast traffic. Routing is done by defining an
-"upstream" interface on which the daemon act as a normal Multicast
-client, and one or more "downstream" interfaces that serves clients
-on the destination networks. This is useful in situations where other
-dynamic multicast routers (like 'mrouted' or 'pimd') cannot be used.
+(igmpproxy-plus) dynamically routes IPv4 multicast traffic between one or more
+.B upstream
+interfaces (where it joins groups as a normal IGMP host) and one or more
+.B downstream
+interfaces (where it acts as an IGMPv3 or IGMPv2 querier and tracks every host
+per group and interface). It can also act as a standalone IGMP querier on
+.B querier
+interfaces without forwarding traffic.
 
-Since 
-.B igmpproxy
-only uses IGMP signalling, the daemon is only suited for situations
-where multicast traffic comes from only one neighbouring network.
-In more advanced cases, 'mrouted' or 'pimd' is probably more suited.
-The daemon is not designed for cascading, and probably won't scale
-very well.
-
-Currently only IGMPv1 and v2 is supported on downstream interfaces.
-On the upstream interface the kernel IGMP client implementation is used,
-and supported IGMP versions is therefore limited to that supported by the
-kernel.
-
+Compared to stock igmpproxy 0.4, igmpproxy-plus provides millisecond timers,
+per-interface fast leave and last-member query tuning, exact per-device membership
+tracking, IGMPv3 queries with automatic RFC 3376 IGMPv1/v2 compatibility per group,
+querier election, stalled-stream detection, flood limits, a JSON status socket,
+a JSON Lines event log, and zero-downtime live configuration reload via
+.B SIGHUP
+or
+.BR \-R .
 
 .SH OPTIONS
-.IP -h
-Display help.
-.IP -v
-Verbose logging. Set logging level to INFO instead of WARNING used by default. 
-.IP -vv
-More verbose logging. Set logging level to DEBUG.
-.IP -n
-Do not run as a daemon.
-.IP -d
-Output log messages to STDERR instead of to
+.IP \-h
+Display usage help and exit.
+.IP \-n
+Do not fork into the background.
+.IP \-d
+Run in the foreground and log to STDERR instead of
 .BR syslog (3).
-Implies \fB\-n\fP.
+Implies
+.BR \-n .
+.IP \-v
+Increase log verbosity to INFO; give twice
+.RB ( "\-v \-v" )
+for DEBUG.
+.IP \-t
+Validate
+.I config-file
+and exit 0 if valid, non-zero otherwise.
+.IP \-S
+Connect to the Unix control socket and print the live group and interface table as JSON.
+Defaults to
+.I /var/run/igmpproxy.sock
+or
+.IR /var/run/igmpproxy-plus.sock .
+.IP \-E
+Print the JSON Lines event history (oldest first) via the control socket.
+.IP \-Q
+Send an immediate General Query on all downstream and querier interfaces so active
+members report right away.
+.IP \-R
+Reload the configuration file in-place without dropping active multicast streams
+or upstream memberships (equivalent to sending
+.B SIGHUP
+to the daemon).
 
+.SH SIGNALS
+.TP
+.B SIGHUP
+Reload the configuration file in-place. Invalid configurations are rejected
+without interrupting active streams.
+.TP
+.BR SIGTERM ", " SIGINT
+Leave all upstream groups, remove kernel multicast routes, unlink the status socket,
+and exit cleanly.
 
 .SH LIMITS
-The current version compiles and runs fine with the Linux kernel version 2.4. The known limits are:
+By default, at most 2048 groups are tracked across all interfaces
+.RB ( maxgroups )
+and at most 20 groups per device per interface
+.RB ( maxgroupsperhost ).
+On Linux,
+.I net.ipv4.igmp_max_memberships
+is raised to
+.B maxmemberships
+(default 1024) at startup and reload so more than 20 upstream channels can be joined.
 
-.B Multicast routes:
-more then 200
-
-.B Multicast group membership:
-max. 20
 .SH FILES
 .TP
-.B /proc/net/ip_mr_cache 
-- contains the active multicast routes
+.B /var/run/igmpproxy.sock
+Default Unix domain control socket (mode 0600); OPNsense uses
+.IR /var/run/igmpproxy-plus.sock .
 .TP
-.B /proc/net/ip_mr_vif 
-- contains the 'virtual' interfaces used by the active multicast routing daemon
+.B /proc/net/ip_mr_cache
+Active kernel IPv4 multicast forwarding cache entries (Linux).
 .TP
-.B /proc/sys/net/ipv4/conf/<ifname>/force_igmp_version 
-- can be set to control what IGMP version the kernel should use on the upstream interface.
-Ex.: 'echo 2 > /proc/sys/net/ipv4/conf/eth0/force_igmp_version' will force the kernel to
-use IGMPv2 on eth0 (provided this is the upstream interface).
-
+.B /proc/net/ip_mr_vif
+Virtual interfaces registered with the kernel multicast router (Linux).
+.TP
+.B /proc/sys/net/ipv4/conf/<ifname>/force_igmp_version
+Forces the kernel IGMP version used for upstream joins and leaves on Linux.
 
 .SH SEE ALSO
 .BR igmpproxy.conf (5),
-.BR mrouted,
-.BR pimd,
-.BR smcroute
+.BR smcroute (8),
+.BR pimd (8),
+.BR mrouted (8)
 
-.SH BUGS
-Currently none (but there probably will be :-/ )
 .SH AUTHOR
-Originally written by Johnny Egeland <johnny@rlo.org>.
+Originally written by Johnny Egeland <johnny@rlo.org>; maintained upstream by
+Pali Rohar and contributors; extended in igmpproxy-plus.

@@ -96,7 +96,7 @@
             </tfoot>
         </table>
         <div id="ChangeMessageChangeMessage" class="alert alert-info" style="display: none" role="alert">
-            {{ lang._('After changing interfaces, press Apply to restart the proxy.') }}
+            {{ lang._('After changing interfaces, press Apply to update the proxy.') }}
         </div>
     </div>
 </div>

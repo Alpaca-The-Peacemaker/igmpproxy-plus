@@ -63,13 +63,15 @@ void k_set_rcvbuf(int bufsize, int minsize) {
     if (setsockopt(MRouterFD, SOL_SOCKET, SO_RCVBUF,
                    (char *)&bufsize, sizeof(bufsize)) < 0) {
         bufsize -= delta;
-        while (1) {
+        while (iter < 32 && bufsize > 0) {
             iter++;
             if (delta > 1)
                 delta /= 2;
 
             if (setsockopt(MRouterFD, SOL_SOCKET, SO_RCVBUF,
                            (char *)&bufsize, sizeof(bufsize)) < 0) {
+                if (delta <= 1)
+                    break;
                 bufsize -= delta;
             } else {
                 if (delta < 1024)
@@ -78,7 +80,7 @@ void k_set_rcvbuf(int bufsize, int minsize) {
             }
         }
         if (bufsize < minsize) {
-            my_log(LOG_ERR, 0, "OS-allowed buffer size %u < app min %u",
+            my_log(LOG_ERR, 0, "OS-allowed buffer size %d < app min %d",
                 bufsize, minsize);
             /*NOTREACHED*/
         }

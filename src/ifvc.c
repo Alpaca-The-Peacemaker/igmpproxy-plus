@@ -43,307 +43,213 @@ static inline uint32_t s_addr_from_sockaddr(const struct sockaddr *addr) {
 
 struct IfDesc IfDescVc[ MAX_IF ], *IfDescEp = IfDescVc;
 
-/* aimwang: add for detect interface and rebuild IfVc record */
-/***************************************************
- * TODO:    Only need run me when detect downstream changed.
- *          For example: /etc/ppp/ip-up & ip-down can touch a file /tmp/ppp_changed
- *          So I can check if the file exist then run me and delete the file.
- ***************************************************/
-void rebuildIfVc () {
-    struct ifreq IfVc[ sizeof( IfDescVc ) / sizeof( IfDescVc[ 0 ] )  ];
-    struct ifreq *IfEp;
-    struct ifconf IoCtlReq;
-    struct IfDesc *Dp;
-    struct ifreq  *IfPt, *IfNext;
-    uint32_t addr, subnet, mask;
-    int Sock;
+void freeSubnetList(struct SubnetList *list) {
+    struct SubnetList *n;
+    while (list) {
+        n = list->next;
+        free(list);
+        list = n;
+    }
+}
 
-    // Get the config.
-    struct Config *config = getCommonConfig();
+struct SubnetList *cloneSubnetList(const struct SubnetList *src) {
+    struct SubnetList *head = NULL, **tail = &head;
+    for (; src; src = src->next) {
+        struct SubnetList *node = (struct SubnetList *)malloc(sizeof(*node));
+        if (!node) {
+            freeSubnetList(head);
+            return NULL;
+        }
+        *node = *src;
+        node->next = NULL;
+        *tail = node;
+        tail = &node->next;
+    }
+    return head;
+}
 
-    if ( (Sock = socket( AF_INET, SOCK_DGRAM, 0 )) < 0 )
-        my_log( LOG_ERR, errno, "RAW socket open" );
+static void addOwnSubnet(struct IfDesc *Dp, uint32_t subnet, uint32_t mask) {
+    struct SubnetList *sn, **tail;
+    subnet &= mask;
+    for (tail = &Dp->allowednets; (sn = *tail) != NULL; tail = &sn->next) {
+        if (sn->own && sn->subnet_addr == subnet && sn->subnet_mask == mask)
+            return;
+    }
+    sn = (struct SubnetList *)calloc(1, sizeof(*sn));
+    if (!sn)
+        my_log(LOG_ERR, 0, "Out of memory !");
+    sn->subnet_addr = subnet;
+    sn->subnet_mask = mask;
+    sn->own = true;
+    /* Insert own subnets at the head so configureVifs / reload keep them first */
+    sn->next = Dp->allowednets;
+    Dp->allowednets = sn;
+}
 
-    // aimwang: set all downstream IF as lost, for check IF exist or gone.
-    for (Dp = IfDescVc; Dp < IfDescEp; Dp++) {
-        if (Dp->state == IF_STATE_DOWNSTREAM) {
-            Dp->state = IF_STATE_LOST;
+static void stripOwnSubnets(struct IfDesc *Dp) {
+    struct SubnetList **pp = &Dp->allowednets, *sn;
+    while ((sn = *pp) != NULL) {
+        if (sn->own) {
+            *pp = sn->next;
+            free(sn);
+        } else {
+            pp = &sn->next;
         }
     }
-
-    IoCtlReq.ifc_buf = (void *)IfVc;
-    IoCtlReq.ifc_len = sizeof( IfVc );
-
-    if ( ioctl( Sock, SIOCGIFCONF, &IoCtlReq ) < 0 )
-        my_log( LOG_ERR, errno, "ioctl SIOCGIFCONF" );
-
-    IfEp = (void *)((char *)IfVc + IoCtlReq.ifc_len);
-
-    for ( IfPt = IfVc; IfPt < IfEp; IfPt = IfNext ) {
-        struct ifreq IfReq;
-        char FmtBu[ 32 ];
-
-        IfNext = (struct ifreq *)((char *)&IfPt->ifr_addr +
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-                IfPt->ifr_addr.sa_len
-#else
-                sizeof(struct sockaddr_in)
-#endif
-        );
-        if (IfNext < IfPt + 1)
-            IfNext = IfPt + 1;
-
-        for (Dp = IfDescVc; Dp < IfDescEp; Dp++) {
-            if (0 == strcmp(Dp->Name, IfPt->ifr_name)) {
-                break;
-            }
-        }
-
-        if (Dp == IfDescEp) {
-            strncpy( Dp->Name, IfPt->ifr_name, sizeof( IfDescEp->Name ) );
-        }
-
-        if ( IfPt->ifr_addr.sa_family != AF_INET ) {
-            if (Dp == IfDescEp) {
-                IfDescEp++;
-            }
-            Dp->InAdr.s_addr = 0;  /* mark as non-IP interface */
-            continue;
-        }
-
-        // Get the interface adress...
-        Dp->InAdr.s_addr = s_addr_from_sockaddr(&IfPt->ifr_addr);
-        addr = Dp->InAdr.s_addr;
-
-        memcpy( IfReq.ifr_name, Dp->Name, sizeof( IfReq.ifr_name ) );
-
-        // if_nametoindex() is portable; SIOCGIFINDEX/ifr_ifindex is Linux only
-        Dp->ifIndex = if_nametoindex(IfReq.ifr_name);
-        if (Dp->ifIndex == 0)
-            my_log(LOG_ERR, errno, "if_nametoindex for %s", IfReq.ifr_name);
-
-        // Get the subnet mask...
-        if (ioctl(Sock, SIOCGIFNETMASK, &IfReq ) < 0)
-            my_log(LOG_ERR, errno, "ioctl SIOCGIFNETMASK for %s", IfReq.ifr_name);
-        mask = s_addr_from_sockaddr(&IfReq.ifr_addr); // Do not use ifr_netmask as it is not available on freebsd
-        subnet = addr & mask;
-
-        if ( ioctl( Sock, SIOCGIFFLAGS, &IfReq ) < 0 )
-            my_log( LOG_ERR, errno, "ioctl SIOCGIFFLAGS" );
-        Dp->Flags = IfReq.ifr_flags;
-
-        if (0x10d1 == Dp->Flags)
-        {
-            if ( ioctl( Sock, SIOCGIFDSTADDR, &IfReq ) < 0 )
-                my_log(LOG_ERR, errno, "ioctl SIOCGIFDSTADDR for %s", IfReq.ifr_name);
-            addr = s_addr_from_sockaddr(&IfReq.ifr_dstaddr);
-            subnet = addr & mask;
-        }
-
-        if (Dp == IfDescEp) {
-            // Insert the verified subnet as an allowed net...
-            Dp->allowednets = (struct SubnetList *)malloc(sizeof(struct SubnetList));
-            if(IfDescEp->allowednets == NULL) {
-                my_log(LOG_ERR, 0, "Out of memory !");
-            }
-            Dp->allowednets->next = NULL;
-            Dp->state         = IF_STATE_DOWNSTREAM;
-            ifTuningDefaults(Dp);
-            Dp->threshold     = DEFAULT_THRESHOLD;   /* ttl limit */
-            Dp->ratelimit     = DEFAULT_RATELIMIT;
-        }
-
-        // Set the network address for the IF..
-        Dp->allowednets->subnet_mask = mask;
-        Dp->allowednets->subnet_addr = subnet;
-
-        // Set the state for the IF...
-        if (Dp->state == IF_STATE_LOST) {
-            Dp->state         = IF_STATE_DOWNSTREAM;
-        }
-
-        // when IF become enabeld from downstream, addVIF to enable its VIF
-        if (Dp->state == IF_STATE_HIDDEN) {
-            my_log(LOG_NOTICE, 0, "%s [Hidden -> Downstream]", Dp->Name);
-            Dp->state = IF_STATE_DOWNSTREAM;
-            addVIF(Dp);
-            k_join(Dp, allrouters_group);
-        }
-
-        // addVIF when found new IF
-        if (Dp == IfDescEp) {
-            my_log(LOG_NOTICE, 0, "%s [New]", Dp->Name);
-            Dp->state = config->defaultInterfaceState;
-            addVIF(Dp);
-            k_join(Dp, allrouters_group);
-            IfDescEp++;
-        }
-
-        // Debug log the result...
-        my_log( LOG_DEBUG, 0, "rebuildIfVc: Interface %s Index: %d Addr: %s, Flags: 0x%04x, Network: %s",
-            Dp->Name,
-            Dp->ifIndex,
-            fmtInAdr( FmtBu, Dp->InAdr ),
-            Dp->Flags,
-            inetFmts(subnet, mask, s1));
-    }
-
-    // aimwang: search not longer exist IF, set as hidden and call delVIF
-    for (Dp = IfDescVc; Dp < IfDescEp; Dp++) {
-        if (IF_STATE_LOST == Dp->state) {
-            my_log(LOG_NOTICE, 0, "%s [Downstream -> Hidden]", Dp->Name);
-            Dp->state = IF_STATE_HIDDEN;
-            k_leave(Dp, allrouters_group);
-            delVIF(Dp);
-        }
-    }
-
-    close( Sock );
 }
 
 /*
-** Builds up a vector with the interface of the machine. Calls to the other functions of
-** the module will fail if they are called before the vector is build.
-**
+** Scans all IPv4 interfaces via getifaddrs(). One IfDesc is kept per interface
+** name: secondary IPv4 addresses / CARP VIPs contribute their subnets to the
+** same IfDesc instead of creating duplicate VIFs, and AF_LINK / AF_INET6
+** entries are skipped cleanly on both Linux and FreeBSD.
 */
-void buildIfVc(void) {
-    struct ifreq IfVc[ sizeof( IfDescVc ) / sizeof( IfDescVc[ 0 ] )  ];
-    struct ifreq *IfEp;
+static void scanInterfaces(bool initial, bool dynamicRescan) {
+    struct ifaddrs *ifap = NULL, *ifa;
     struct Config *config = getCommonConfig();
+    bool seen[MAX_IF];
+    size_t i;
 
-    int Sock;
+    memset(seen, 0, sizeof(seen));
 
-    if ( (Sock = socket( AF_INET, SOCK_DGRAM, 0 )) < 0 )
-        my_log( LOG_ERR, errno, "RAW socket open" );
-
-    /* get If vector
-     */
-    {
-        struct ifconf IoCtlReq;
-
-        IoCtlReq.ifc_buf = (void *)IfVc;
-        IoCtlReq.ifc_len = sizeof( IfVc );
-
-        if ( ioctl( Sock, SIOCGIFCONF, &IoCtlReq ) < 0 )
-            my_log( LOG_ERR, errno, "ioctl SIOCGIFCONF" );
-
-        IfEp = (void *)((char *)IfVc + IoCtlReq.ifc_len);
+    if (getifaddrs(&ifap) < 0) {
+        if (initial)
+            my_log(LOG_ERR, errno, "getifaddrs");
+        my_log(LOG_WARNING, errno, "getifaddrs");
+        return;
     }
 
-    /* loop over interfaces and copy interface info to IfDescVc
-     */
-    {
-        struct ifreq  *IfPt, *IfNext;
-
-        // Temp keepers of interface params...
-        uint32_t addr, subnet, mask;
-
-        for ( IfPt = IfVc; IfPt < IfEp; IfPt = IfNext ) {
-            struct ifreq IfReq;
-            char FmtBu[ 32 ];
-
-            IfNext = (struct ifreq *)((char *)&IfPt->ifr_addr +
-#ifdef HAVE_STRUCT_SOCKADDR_SA_LEN
-                    IfPt->ifr_addr.sa_len
-#else
-                    sizeof(struct sockaddr_in)
-#endif
-            );
-            if (IfNext < IfPt + 1)
-                IfNext = IfPt + 1;
-
-            strncpy( IfDescEp->Name, IfPt->ifr_name, sizeof( IfDescEp->Name ) );
-
-            // Currently don't set any allowed nets...
-            //IfDescEp->allowednets = NULL;
-
-            // Set the index to -1 by default.
-            IfDescEp->index = (unsigned int)-1;
-
-            /* don't retrieve more info for non-IP interfaces
-             */
-            if ( IfPt->ifr_addr.sa_family != AF_INET ) {
-                IfDescEp->InAdr.s_addr = 0;  /* mark as non-IP interface */
-                IfDescEp++;
-                continue;
-            }
-
-            // Get the interface adress...
-            IfDescEp->InAdr.s_addr = s_addr_from_sockaddr(&IfPt->ifr_addr);
-            addr = IfDescEp->InAdr.s_addr;
-
-            memcpy( IfReq.ifr_name, IfDescEp->Name, sizeof( IfReq.ifr_name ) );
-
-            // if_nametoindex() is portable; SIOCGIFINDEX/ifr_ifindex is Linux only
-            IfDescEp->ifIndex = if_nametoindex(IfReq.ifr_name);
-            if (IfDescEp->ifIndex == 0)
-                my_log(LOG_ERR, errno, "if_nametoindex for %s", IfReq.ifr_name);
-
-            // Get the subnet mask...
-            if (ioctl(Sock, SIOCGIFNETMASK, &IfReq ) < 0)
-                my_log(LOG_ERR, errno, "ioctl SIOCGIFNETMASK for %s", IfReq.ifr_name);
-            mask = s_addr_from_sockaddr(&IfReq.ifr_addr); // Do not use ifr_netmask as it is not available on freebsd
-            subnet = addr & mask;
-
-            /* get if flags
-            **
-            ** typical flags:
-            ** lo    0x0049 -> Running, Loopback, Up
-            ** ethx  0x1043 -> Multicast, Running, Broadcast, Up
-            ** ipppx 0x0091 -> NoArp, PointToPoint, Up
-            ** grex  0x00C1 -> NoArp, Running, Up
-            ** ipipx 0x00C1 -> NoArp, Running, Up
-            */
-            if ( ioctl( Sock, SIOCGIFFLAGS, &IfReq ) < 0 )
-                my_log( LOG_ERR, errno, "ioctl SIOCGIFFLAGS" );
-
-            IfDescEp->Flags = IfReq.ifr_flags;
-
-            // aimwang: when pppx get dstaddr for use
-            if (0x10d1 == IfDescEp->Flags)
-            {
-                if ( ioctl( Sock, SIOCGIFDSTADDR, &IfReq ) < 0 )
-                    my_log(LOG_ERR, errno, "ioctl SIOCGIFDSTADDR for %s", IfReq.ifr_name);
-                addr = s_addr_from_sockaddr(&IfReq.ifr_dstaddr);
-                subnet = addr & mask;
-            }
-
-            // Insert the verified subnet as an allowed net...
-            IfDescEp->allowednets = (struct SubnetList *)malloc(sizeof(struct SubnetList));
-            if(IfDescEp->allowednets == NULL) my_log(LOG_ERR, 0, "Out of memory !");
-
-            // Create the network address for the IF..
-            IfDescEp->allowednets->next = NULL;
-            IfDescEp->allowednets->subnet_mask = mask;
-            IfDescEp->allowednets->subnet_addr = subnet;
-
-            // Set the default params for the IF...
-            IfDescEp->state         = config->defaultInterfaceState;
-            ifTuningDefaults(IfDescEp);
-            IfDescEp->threshold     = DEFAULT_THRESHOLD;   /* ttl limit */
-            IfDescEp->ratelimit     = DEFAULT_RATELIMIT;
-
-            // Debug log the result...
-            my_log( LOG_DEBUG, 0, "buildIfVc: Interface %s Index: %d Addr: %s, Flags: 0x%04x, Network: %s",
-                 IfDescEp->Name,
-                 IfDescEp->ifIndex,
-                 fmtInAdr( FmtBu, IfDescEp->InAdr ),
-                 IfDescEp->Flags,
-                 inetFmts(subnet,mask, s1));
-
-            IfDescEp++;
+    if (dynamicRescan) {
+        for (i = 0; &IfDescVc[i] < IfDescEp; i++) {
+            if (IfDescVc[i].state == IF_STATE_DOWNSTREAM)
+                IfDescVc[i].state = IF_STATE_LOST;
         }
     }
 
-    close( Sock );
+    if (!initial) {
+        for (i = 0; &IfDescVc[i] < IfDescEp; i++)
+            stripOwnSubnets(&IfDescVc[i]);
+    }
+
+    for (ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+        struct IfDesc *Dp;
+        uint32_t addr, mask, subnet;
+        unsigned int ifIdx;
+        bool isNew = false;
+        size_t slot;
+        char FmtBu[32];
+
+        if (!ifa->ifa_name || !ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+            continue;
+
+        addr = s_addr_from_sockaddr(ifa->ifa_addr);
+        mask = ifa->ifa_netmask && ifa->ifa_netmask->sa_family == AF_INET
+             ? s_addr_from_sockaddr(ifa->ifa_netmask)
+             : 0xffffffffU;
+        subnet = addr & mask;
+
+        ifIdx = if_nametoindex(ifa->ifa_name);
+        if (ifIdx == 0) {
+            my_log(LOG_WARNING, errno, "if_nametoindex for %s", ifa->ifa_name);
+            continue;
+        }
+
+        Dp = getIfByName(ifa->ifa_name);
+        if (Dp == NULL) {
+            if (IfDescEp >= VCEP(IfDescVc)) {
+                my_log(LOG_WARNING, 0, "Too many interfaces (MAX_IF=%d), ignoring %s",
+                       MAX_IF, ifa->ifa_name);
+                continue;
+            }
+            Dp = IfDescEp++;
+            memset(Dp, 0, sizeof(*Dp));
+            snprintf(Dp->Name, sizeof(Dp->Name), "%s", ifa->ifa_name);
+            Dp->index = (unsigned int)-1;
+            Dp->state = config->defaultInterfaceState;
+            ifTuningDefaults(Dp);
+            Dp->threshold = DEFAULT_THRESHOLD;
+            Dp->ratelimit = DEFAULT_RATELIMIT;
+            isNew = true;
+        }
+
+        slot = (size_t)(Dp - IfDescVc);
+        if (!seen[slot]) {
+            seen[slot] = true;
+            Dp->InAdr.s_addr = addr;
+            Dp->ifIndex = (int)ifIdx;
+            Dp->Flags = (short)ifa->ifa_flags;
+        }
+
+        addOwnSubnet(Dp, subnet, mask);
+
+        if ((ifa->ifa_flags & IFF_POINTOPOINT) &&
+            ifa->ifa_dstaddr && ifa->ifa_dstaddr->sa_family == AF_INET) {
+            uint32_t dst = s_addr_from_sockaddr(ifa->ifa_dstaddr);
+            if (dst)
+                addOwnSubnet(Dp, dst & mask, mask);
+        }
+
+        if (dynamicRescan) {
+            if (Dp->state == IF_STATE_LOST) {
+                Dp->state = IF_STATE_DOWNSTREAM;
+            } else if (Dp->state == IF_STATE_HIDDEN) {
+                my_log(LOG_NOTICE, 0, "%s [Hidden -> Downstream]", Dp->Name);
+                Dp->state = IF_STATE_DOWNSTREAM;
+                addVIF(Dp);
+                k_join(Dp, allrouters_group);
+                k_join(Dp, alligmp3_group);
+            } else if (isNew && Dp->InAdr.s_addr && !(Dp->Flags & IFF_LOOPBACK) &&
+                       Dp->state != IF_STATE_DISABLED) {
+                my_log(LOG_NOTICE, 0, "%s [New]", Dp->Name);
+                addVIF(Dp);
+                if (Dp->state == IF_STATE_DOWNSTREAM || Dp->state == IF_STATE_QUERIER) {
+                    k_join(Dp, allrouters_group);
+                    k_join(Dp, alligmp3_group);
+                }
+            }
+        }
+
+        my_log(LOG_DEBUG, 0, "%s: Interface %s Index: %d Addr: %s, Flags: 0x%04x, Network: %s",
+               initial ? "buildIfVc" : (dynamicRescan ? "rebuildIfVc" : "refreshIfVc"),
+               Dp->Name, Dp->ifIndex, fmtInAdr(FmtBu, Dp->InAdr),
+               (unsigned short)Dp->Flags, inetFmts(subnet, mask, s1));
+    }
+
+    if (!initial) {
+        for (i = 0; &IfDescVc[i] < IfDescEp; i++) {
+            struct IfDesc *Dp = &IfDescVc[i];
+            if (!seen[i])
+                Dp->InAdr.s_addr = 0;
+            if (dynamicRescan && Dp->state == IF_STATE_LOST) {
+                my_log(LOG_NOTICE, 0, "%s [Downstream -> Hidden]", Dp->Name);
+                Dp->state = IF_STATE_HIDDEN;
+                if (Dp->index < MAXVIFS)
+                    routeDropDownstreamVif(Dp->index);
+                k_leave(Dp, allrouters_group);
+                k_leave(Dp, alligmp3_group);
+                delVIF(Dp);
+            }
+        }
+    }
+
+    freeifaddrs(ifap);
+}
+
+void buildIfVc(void) {
+    IfDescEp = IfDescVc;
+    scanInterfaces(true, false);
+}
+
+void refreshIfVc(void) {
+    scanInterfaces(false, false);
+}
+
+void rebuildIfVc(void) {
+    scanInterfaces(false, true);
 }
 
 /*
 ** Returns a pointer to the IfDesc of the interface 'IfName'
-**
-** returns: - pointer to the IfDesc of the requested interface
-**          - NULL if no interface 'IfName' exists
-**
 */
 struct IfDesc *getIfByName( const char *IfName ) {
     struct IfDesc *Dp;
@@ -357,51 +263,52 @@ struct IfDesc *getIfByName( const char *IfName ) {
 
 /*
 ** Returns a pointer to the IfDesc of the interface 'Ix'
-**
-** returns: - pointer to the IfDesc of the requested interface
-**          - NULL if no interface 'Ix' exists
-**
 */
 struct IfDesc *getIfByIx( unsigned Ix ) {
+    if (Ix >= MAX_IF)
+        return NULL;
     struct IfDesc *Dp = &IfDescVc[ Ix ];
     return Dp < IfDescEp ? Dp : NULL;
 }
 
 /**
-*   Returns a pointer to the IfDesc whose subnet matches
-*   the supplied IP adress. The IP must match a interfaces
-*   subnet, or any configured allowed subnet on a interface.
+*   Returns a pointer to the active IfDesc whose subnet best matches
+*   the supplied IP address (longest prefix match). Disabled, hidden,
+*   loopback, and unaddressed interfaces are skipped.
 */
 struct IfDesc *getIfByAddress( uint32_t ipaddr ) {
-
     struct IfDesc       *Dp;
     struct SubnetList   *currsubnet;
     struct IfDesc       *res = NULL;
-    uint32_t            last_subnet_mask = 0;
+    uint32_t            best_mask_h = 0;
+    bool                matched = false;
 
     for ( Dp = IfDescVc; Dp < IfDescEp; Dp++ ) {
-        // Loop through all registered allowed nets of the VIF...
-        for(currsubnet = Dp->allowednets; currsubnet != NULL; currsubnet = currsubnet->next) {
-            // Check if the ip falls in under the subnet....
-            if(currsubnet->subnet_mask > last_subnet_mask && (ipaddr & currsubnet->subnet_mask) == currsubnet->subnet_addr) {
-                res = Dp;
-                last_subnet_mask = currsubnet->subnet_mask;
+        if (!Dp->InAdr.s_addr || (Dp->Flags & IFF_LOOPBACK) ||
+            Dp->state == IF_STATE_DISABLED || Dp->state == IF_STATE_HIDDEN ||
+            Dp->state == IF_STATE_LOST)
+            continue;
+
+        for (currsubnet = Dp->allowednets; currsubnet != NULL; currsubnet = currsubnet->next) {
+            if ((ipaddr & currsubnet->subnet_mask) == (currsubnet->subnet_addr & currsubnet->subnet_mask)) {
+                uint32_t mask_h = ntohl(currsubnet->subnet_mask);
+                if (!matched || mask_h > best_mask_h ||
+                    (mask_h == best_mask_h && res && res->state == IF_STATE_UPSTREAM && Dp->state != IF_STATE_UPSTREAM)) {
+                    res = Dp;
+                    best_mask_h = mask_h;
+                    matched = true;
+                }
             }
         }
     }
     return res;
 }
 
-
 /**
-*   Returns a pointer to the IfDesc whose subnet matches
-*   the supplied IP adress. The IP must match a interfaces
-*   subnet, or any configured allowed subnet on a interface.
+*   Returns a pointer to the IfDesc for a kernel VIF index.
 */
 struct IfDesc *getIfByVifIndex( unsigned vifindex ) {
     struct IfDesc       *Dp;
-    // igmpproxy-plus: VIF 0 is a valid index (upstream skipped it). Interfaces
-    // without a VIF carry (unsigned)-1 and never match.
     if (vifindex == (unsigned)-1)
         return NULL;
     for ( Dp = IfDescVc; Dp < IfDescEp; Dp++ ) {
@@ -412,10 +319,8 @@ struct IfDesc *getIfByVifIndex( unsigned vifindex ) {
     return NULL;
 }
 
-
 /**
-*   Function that checks if a given ipaddress is a valid
-*   address for the supplied VIF.
+*   Checks if a given ipaddress is valid for the supplied VIF.
 */
 int isAdressValidForIf( struct IfDesc* intrface, uint32_t ipaddr ) {
     struct SubnetList   *currsubnet;
@@ -424,10 +329,8 @@ int isAdressValidForIf( struct IfDesc* intrface, uint32_t ipaddr ) {
         return 0;
     }
 
-    // Loop through all registered allowed nets of the VIF...
     for(currsubnet = intrface->allowednets; currsubnet != NULL; currsubnet = currsubnet->next) {
-        // Check if the ip falls in under the subnet....
-        if((ipaddr & currsubnet->subnet_mask) == (currsubnet->subnet_addr& currsubnet->subnet_mask)) {
+        if((ipaddr & currsubnet->subnet_mask) == (currsubnet->subnet_addr & currsubnet->subnet_mask)) {
             return 1;
         }
     }

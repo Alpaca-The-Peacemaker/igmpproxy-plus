@@ -61,10 +61,10 @@ short   validToken;
 /**
 *   Opens config file specified by filename.
 */
-int openConfigFile(char *filename) {
+int openConfigFile(const char *filename) {
 
-    // Set the buffer to null initially...
-    iBuffer = NULL;
+    closeConfigFile();
+    validToken = 0;
 
     // Open the file for reading...
     confFilePtr = fopen(filename, "r");
@@ -96,11 +96,15 @@ void closeConfigFile(void) {
     // Close the file.
     if(confFilePtr!=NULL) {
         fclose(confFilePtr);
+        confFilePtr = NULL;
     }
     // Free input buffer memory...
     if(iBuffer != NULL) {
         free(iBuffer);
+        iBuffer = NULL;
     }
+    bufPtr = 0;
+    readSize = 0;
 }
 
 /**
@@ -108,6 +112,9 @@ void closeConfigFile(void) {
 *   return NULL if there are no more tokens in the file.
 */
 char *nextConfigToken(void) {
+    unsigned int tokenPtr       = 0;
+    unsigned short finished     = 0;
+    unsigned short commentFound = 0;
 
     validToken = 0;
 
@@ -116,88 +123,77 @@ char *nextConfigToken(void) {
         return NULL;
     }
 
-    {
-        unsigned int tokenPtr       = 0;
-        unsigned short finished     = 0;
-        unsigned short commentFound = 0;
+    // Outer buffer fill loop...
+    while ( !finished ) {
+        // If readpointer is at the end of the buffer, we should read next chunk...
+        if(bufPtr == readSize) {
+            // Fill up the buffer...
+            readSize = (unsigned int)fread(iBuffer, sizeof(char), READ_BUFFER_SIZE, confFilePtr);
+            bufPtr = 0;
 
-        // Outer buffer fill loop...
-        while ( !finished ) {
-            // If readpointer is at the end of the buffer, we should read next chunk...
-            if(bufPtr == readSize) {
-                // Fill up the buffer...
-                readSize = fread (iBuffer, sizeof(char), READ_BUFFER_SIZE, confFilePtr);
-                bufPtr = 0;
-
-                // If the readsize is 0, we should just return...
-                if(readSize == 0) {
-                    return NULL;
-                }
-            }
-
-            // Inner char loop...
-            while ( bufPtr < readSize && !finished ) {
-
-                //printf("Char %s", iBuffer[bufPtr]);
-
-                // Break loop on \0
-                if(iBuffer[bufPtr] == '\0') {
+            // EOF: flush any buffered token instead of dropping it
+            if(readSize == 0) {
+                if (tokenPtr > 0) {
+                    finished = 1;
                     break;
                 }
+                return NULL;
+            }
+        }
 
-                if( commentFound ) {
-                    if( iBuffer[bufPtr] == '\n' ) {
-                        commentFound = 0;
-                    }
+        // Inner char loop...
+        while ( bufPtr < readSize && !finished ) {
+            char ch = iBuffer[bufPtr++];
+
+            if( commentFound ) {
+                if( ch == '\n' ) {
+                    commentFound = 0;
+                }
+                continue;
+            }
+
+            switch(ch) {
+            case '#':
+                // Comment start; if we were mid-token, finish the token too
+                commentFound = 1;
+                if (tokenPtr > 0) {
+                    finished = 1;
+                }
+                break;
+
+            case '\0':
+            case '\n':
+            case '\r':
+            case '\t':
+            case ' ':
+                // Whitespace / NUL ends a token, or is skipped
+                if(tokenPtr > 0) {
+                    finished = 1;
+                }
+                break;
+
+            default:
+                if (tokenPtr < MAX_TOKEN_LENGTH - 1) {
+                    cToken[tokenPtr++] = ch;
                 } else {
-
-                    // Check current char...
-                    switch(iBuffer[bufPtr]) {
-                    case '#':
-                        // Found a comment start...
-                        commentFound = 1;
-                        break;
-
-                    case '\n':
-                    case '\r':
-                    case '\t':
-                    case ' ':
-                        // Newline, CR, Tab and space are end of token, or ignored.
-                        if(tokenPtr > 0) {
-                            cToken[tokenPtr] = '\0';    // EOL
-                            finished = 1;
-                        }
-                        break;
-
-                    default:
-                        // Append char to token...
-                        cToken[tokenPtr++] = iBuffer[bufPtr];
-                        break;
+                    // Truncate and consume remainder of overlong token so it cannot split into a bogus keyword
+                    while (bufPtr < readSize) {
+                        char skip = iBuffer[bufPtr];
+                        if (skip == '\0' || skip == '\n' || skip == '\r' || skip == '\t' || skip == ' ' || skip == '#')
+                            break;
+                        bufPtr++;
                     }
-                }
-
-                // Check end of token buffer !!!
-                if(tokenPtr == MAX_TOKEN_LENGTH - 1) {
-                    // Prevent buffer overrun...
-                    cToken[tokenPtr] = '\0';
                     finished = 1;
                 }
+                break;
+            }
+        }
+    }
 
-                // Next char...
-                bufPtr++;
-            }
-            // If the readsize is less than buffersize, we assume EOF.
-            if(readSize < READ_BUFFER_SIZE && bufPtr == readSize) {
-                if (tokenPtr > 0)
-                    finished = 1;
-                else
-                    return NULL;
-            }
-        }
-        if(tokenPtr>0) {
-            validToken = 1;
-            return cToken;
-        }
+    if(tokenPtr > 0) {
+        cToken[tokenPtr] = '\0';
+        validToken = 1;
+        return cToken;
     }
     return NULL;
 }

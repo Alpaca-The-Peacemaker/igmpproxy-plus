@@ -118,18 +118,25 @@ void disableMRouter(void)
 void delVIF( struct IfDesc *IfDp )
 {
     struct vifctl VifCtl;
+    unsigned int vifi;
 
     if ((unsigned int)-1 == IfDp->index)
         return;
 
-    VifCtl.vifc_vifi = IfDp->index;
+    vifi = IfDp->index;
+    memset(&VifCtl, 0, sizeof(VifCtl));
+    VifCtl.vifc_vifi = vifi;
 
-    my_log( LOG_NOTICE, 0, "removing VIF, Ix %d Fl 0x%x IP 0x%08x %s, Threshold: %d, Ratelimit: %d",
-         IfDp->index, IfDp->Flags, IfDp->InAdr.s_addr, IfDp->Name, IfDp->threshold, IfDp->ratelimit);
+    my_log( LOG_NOTICE, 0, "removing VIF, Ix %u Fl 0x%x IP 0x%08x %s, Threshold: %d, Ratelimit: %d",
+         vifi, IfDp->Flags, IfDp->InAdr.s_addr, IfDp->Name, IfDp->threshold, IfDp->ratelimit);
 
     if ( setsockopt( MRouterFD, IPPROTO_IP, MRT_DEL_VIF,
                      (char *)&VifCtl, sizeof( VifCtl ) ) )
         my_log( LOG_WARNING, errno, "MRT_DEL_VIF" );
+
+    if (vifi < MAXVIFS && VifDescVc[vifi].IfDp == IfDp)
+        VifDescVc[vifi].IfDp = NULL;
+    IfDp->index = (unsigned int)-1;
 }
 
 /*
@@ -140,12 +147,21 @@ void addVIF( struct IfDesc *IfDp )
 {
     struct vifctl VifCtl;
     struct VifDesc *VifDp;
+    bool existing = false;
 
-    /* search free (aimwang: or exist) VifDesc
+    /* search free (or existing) VifDesc
      */
     for ( VifDp = VifDescVc; VifDp < VCEP( VifDescVc ); VifDp++ ) {
-        if ( ! VifDp->IfDp || VifDp->IfDp == IfDp)
+        if ( VifDp->IfDp == IfDp ) {
+            existing = true;
             break;
+        }
+    }
+    if (!existing) {
+        for ( VifDp = VifDescVc; VifDp < VCEP( VifDescVc ); VifDp++ ) {
+            if ( ! VifDp->IfDp )
+                break;
+        }
     }
 
     /* no more space
@@ -155,6 +171,7 @@ void addVIF( struct IfDesc *IfDp )
 
     VifDp->IfDp = IfDp;
 
+    memset(&VifCtl, 0, sizeof(VifCtl));
     VifCtl.vifc_vifi  = VifDp - VifDescVc;
     VifCtl.vifc_threshold  = VifDp->IfDp->threshold;    // Packet TTL must be at least 1 to pass them
     VifCtl.vifc_rate_limit = VifDp->IfDp->ratelimit;    // Ratelimit
@@ -172,8 +189,9 @@ void addVIF( struct IfDesc *IfDp )
     // Set the index...
     VifDp->IfDp->index = VifCtl.vifc_vifi;
 
-    my_log( LOG_NOTICE, 0, "adding VIF, Ix %d Fl 0x%x IP 0x%08x %s, Threshold: %d, Ratelimit: %d",
-         VifCtl.vifc_vifi, VifCtl.vifc_flags,  VifCtl.vifc_lcl_addr.s_addr, VifDp->IfDp->Name,
+    my_log( LOG_NOTICE, 0, "%s VIF, Ix %d Fl 0x%x IP 0x%08x %s, Threshold: %d, Ratelimit: %d",
+         existing ? "updating" : "adding",
+         VifCtl.vifc_vifi, VifCtl.vifc_flags, VifDp->IfDp->InAdr.s_addr, VifDp->IfDp->Name,
          VifCtl.vifc_threshold, VifCtl.vifc_rate_limit);
 
     struct SubnetList *currSubnet;
@@ -183,9 +201,17 @@ void addVIF( struct IfDesc *IfDp )
             inetFmts(currSubnet->subnet_addr, currSubnet->subnet_mask, s1));
     }
 
+    if (existing) {
+        setsockopt( MRouterFD, IPPROTO_IP, MRT_DEL_VIF,
+                    (char *)&VifCtl, sizeof( VifCtl ) );
+    }
     if ( setsockopt( MRouterFD, IPPROTO_IP, MRT_ADD_VIF,
-                     (char *)&VifCtl, sizeof( VifCtl ) ) )
-        my_log( LOG_ERR, errno, "MRT_ADD_VIF" );
+                     (char *)&VifCtl, sizeof( VifCtl ) ) ) {
+        if (existing)
+            my_log( LOG_WARNING, errno, "MRT_ADD_VIF" );
+        else
+            my_log( LOG_ERR, errno, "MRT_ADD_VIF" );
+    }
 
 }
 

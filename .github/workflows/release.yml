@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   daemon:
@@ -26,9 +26,11 @@ jobs:
           import json
           r = json.load(open("result.json"))
           a = r["A_single_leave"]
-          print(a)
+          b = r["B_other_receiver_keeps_stream"]
+          print(a, b)
           assert a["received_before_leave"], "receiver never got traffic"
           assert a["stop_latency_s"] < 0.5, "traffic did not stop after leave"
+          assert b["packets_after_leave"] > 50 and b["max_gap_s"] < 0.2, "second receiver lost stream"
           EOF
       - name: Namespace test (IGMPv3, fast leave auto)
         run: |
@@ -36,7 +38,9 @@ jobs:
           python3 - <<'EOF'
           import json
           r = json.load(open("v3.json"))
-          print(r["C_simultaneous_joins"], r["D_igmpv2_host"], r["queries_on_lan"])
+          print(r["A_single_leave"], r["C_simultaneous_joins"], r["D_igmpv2_host"], r["queries_on_lan"])
+          a = r["A_single_leave"]
+          assert a["received_before_leave"] and a["stop_latency_s"] < 0.5, "auto fast leave did not stop at once"
           q = r["queries_on_lan"]
           # general queries must be IGMPv3; group specific queries are sent in
           # IGMPv2 format on purpose while an IGMPv2 host is present
@@ -73,6 +77,8 @@ jobs:
         run: sudo python3 tools/multiupstream-test.py "$PWD/src/igmpproxy"
       - name: IGMP report flood (group and per-device limits)
         run: sudo python3 tools/limits-test.py "$PWD/src/igmpproxy"
+      - name: Live SIGHUP reload, IGMPv3 edge cases and upstream DoS regressions
+        run: sudo python3 tools/regression-test.py "$PWD/src/igmpproxy"
       - name: Capacity (100 streams, 30 receivers, all reporting at once)
         run: sudo python3 tools/scale-test.py "$PWD/src/igmpproxy" 100 30 20
 
@@ -133,12 +139,21 @@ jobs:
     needs: [daemon, compat, installer, openwrt, opnsense]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Tag must match the package version
+      - name: Tag must match all package and daemon versions
         run: |
-          ver=$(sed -n 's/^PKG_VERSION:=//p' openwrt/net/igmpproxy-plus/Makefile)
-          test "v$ver" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v$ver"; exit 1; }
+          tag="${GITHUB_REF_NAME}"
+          ac_ver=$(sed -n 's/^AC_INIT(\[igmpproxy-plus\], \[\(.*\)\])/\1/p' configure.ac)
+          ow_ver=$(sed -n 's/^PKG_VERSION:=//p' openwrt/net/igmpproxy-plus/Makefile)
+          op_ver=$(sed -n 's/^PLUGIN_VERSION=[[:space:]]*//p' opnsense/net/igmp-proxy-plus/Makefile)
+          fb_ver=$(sed -n 's/^DISTVERSION=[[:space:]]*//p' opnsense/port/net/igmpproxy-plus/Makefile)
+          for pair in "configure.ac:$ac_ver" "openwrt:$ow_ver" "opnsense-plugin:$op_ver" "freebsd-port:$fb_ver"; do
+            name="${pair%:*}"; ver="${pair#*:}"
+            test "v$ver" = "$tag" || { echo "::error::$name version v$ver != tag $tag"; exit 1; }
+          done
       # One folder per job first: merge-multiple would let two jobs' files with
       # the same name overwrite each other and publish a corrupt asset.
       - uses: actions/download-artifact@v4

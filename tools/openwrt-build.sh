@@ -34,7 +34,8 @@ else
 fi
 
 # --- SDK ----------------------------------------------------------------------
-line=$(curl -fsSL --retry 5 --retry-all-errors --http1.1 "$BASE/sha256sums" | grep -E 'openwrt-sdk-.*\.tar\.(zst|xz)$')
+line=$(curl -fsSL --retry 5 --retry-all-errors --http1.1 "$BASE/sha256sums" | grep -E 'openwrt-sdk-.*\.tar\.(zst|xz)$' | head -n1)
+[ -n "$line" ] || { echo "could not find SDK archive in $BASE/sha256sums" >&2; exit 1; }
 sum=${line%% *}
 file=${line##*\*}
 [ -f "$WORK/$file" ] || curl -fsSL --retry 5 --retry-all-errors --http1.1 -o "$WORK/$file" "$BASE/$file"
@@ -68,6 +69,7 @@ for ext in apk ipk; do
 	pkg=$(find bin/packages -path '*igmpplus*' -name "igmpproxy-plus*.$ext" | head -n1)
 	luci=$(find bin/packages -path '*igmpplus*' -name "luci-app-igmpproxy-plus*.$ext" | head -n1)
 	[ -n "$pkg" ] || continue
+	[ -n "$luci" ] || { echo "luci-app-igmpproxy-plus.$ext was not produced" >&2; exit 1; }
 	cp "$pkg" "$OUT/igmpproxy-plus-$SERIES-$ARCH.$ext"
 	cp "$luci" "$OUT/luci-app-igmpproxy-plus-$SERIES.$ext"
 	echo "built: igmpproxy-plus-$SERIES-$ARCH.$ext luci-app-igmpproxy-plus-$SERIES.$ext"

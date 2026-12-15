@@ -48,10 +48,14 @@
 #include <string.h>
 #include <fcntl.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <strings.h>
+#include <setjmp.h>
 #include <time.h>
 #include <grp.h>
 #include <limits.h>
 #include <pwd.h>
+#include <ifaddrs.h>
 
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -86,11 +90,11 @@
 #define VCMC( Vc )  (sizeof( Vc ) / sizeof( (Vc)[ 0 ] ))
 #define VCEP( Vc )  (&(Vc)[ VCMC( Vc ) ])
 
-// Bit manipulation macros...
+// Bit manipulation macros (unsigned to avoid UB at bit 31)...
 #define BIT_ZERO(X)      ((X) = 0)
-#define BIT_SET(X,n)     ((X) |= 1 << (n))
-#define BIT_CLR(X,n)     ((X) &= ~(1 << (n)))
-#define BIT_TST(X,n)     ((X) & 1 << (n))
+#define BIT_SET(X,n)     ((X) |= (1U << (n)))
+#define BIT_CLR(X,n)     ((X) &= ~(1U << (n)))
+#define BIT_TST(X,n)     (((X) & (1U << (n))) != 0)
 
 
 //#################################################################################
@@ -124,7 +128,7 @@ void my_log( int Serverity, int Errno, const char *FmtSt, ... );
 
 /* ifvc.c
  */
-#define MAX_IF         40     // max. number of interfaces recognized
+#define MAX_IF         128    // max. number of IPv4 interfaces recognized
 
 // Interface states
 #define IF_STATE_DISABLED      0   // Interface should be ignored.
@@ -167,6 +171,7 @@ struct SubnetList {
     uint32_t            subnet_mask;
     struct SubnetList   *next;
     bool                allow;
+    bool                own;
 };
 
 struct IfDesc {
@@ -253,6 +258,9 @@ extern int upStreamIfIdx[MAX_UPS_VIFS];
  */
 void rebuildIfVc( void );
 void buildIfVc( void );
+void refreshIfVc( void );
+void freeSubnetList( struct SubnetList *list );
+struct SubnetList *cloneSubnetList( const struct SubnetList *src );
 struct IfDesc *getIfByName( const char *IfName );
 struct IfDesc *getIfByIx( unsigned Ix );
 struct IfDesc *getIfByAddress( uint32_t Ix );
@@ -280,12 +288,18 @@ int delMRoute( struct MRouteDesc * Dp );
 int getVifIx( struct IfDesc *IfDp );
 // 169.254.0.0/16: a host without a DHCP lease; not worth a warning
 #define LINKLOCAL_SRC(a) ((ntohl(a) & 0xffff0000U) == 0xa9fe0000U)
+// 224.0.0.0/24 is link-local (RFC 5771): never routed or proxied upstream
+static inline bool linkLocalGroup(uint32_t group) {
+    return (ntohl(group) & 0xffffff00U) == 0xe0000000U;
+}
 int getSGCount(uint32_t src, uint32_t group, uint64_t *pkts, uint64_t *bytes);
 
 /* config.c
  */
-int loadConfig(char *configFile);
+int loadConfig(const char *configFile);
+int reloadConfig(const char *configFile);
 void configureVifs(void);
+bool groupAllowedOn(const struct IfDesc *Dp, uint32_t group);
 struct Config *getCommonConfig(void);
 void ifTuningDefaults(struct IfDesc *Dp);
 int ifFastLeave(const struct IfDesc *Dp);
@@ -330,8 +344,11 @@ void k_leave(struct IfDesc *ifd, uint32_t grp);
 void initRouteTable(void);
 void clearAllRoutes(void);
 int insertRoute(uint32_t group, int ifx, uint32_t src, int version);
-int activateRoute(uint32_t group, uint32_t originAddr, int upstrVif);
+int activateRoute(uint32_t group, uint32_t originAddr, int upstrVif, bool wrongVif);
 void routeLeave(uint32_t group, int ifx, uint32_t src);
+void routeBlockSources(uint32_t group, int ifx, uint32_t src);
+void routeDropDownstreamVif(unsigned int vifIdx);
+void routeTableOnReload(const int oldUpStreamIfIdx[MAX_UPS_VIFS]);
 msec_t routeTableTick(msec_t now);
 void routeTableDumpJson(FILE *f, msec_t now);
 
@@ -339,12 +356,16 @@ void routeTableDumpJson(FILE *f, msec_t now);
  */
 void acceptGroupReport(uint32_t src, uint32_t group, int version);
 void acceptLeaveMessage(uint32_t src, uint32_t group);
+void acceptBlockSources(uint32_t src, uint32_t group);
 void sendGeneralMembershipQuery(void);
+void rescheduleGeneralQuery(void);
+void sendGeneralQueryOnIf(struct IfDesc *Dp, const char *why);
 void sendGeneralQueriesNow(const char *why);
 void sendGroupSpecificQuery(struct IfDesc *Dp, uint32_t group, int forceV2);
 void acceptQuery(uint32_t src, uint32_t group, const unsigned char *igmp, int len);
 msec_t querierTick(msec_t now);
 void querierGroupsJson(FILE *f, const struct IfDesc *Dp, msec_t now);
+void clearQuerierGroups(void);
 
 /* control.c
  */
@@ -354,10 +375,16 @@ void controlAccept(void);
 void controlCleanUp(void);
 int  controlClient(const char *path, const char *cmd);
 
+/* igmpproxy.c
+ */
+bool reloadDaemonConfig(void);
+
 /* eventlog.c
  */
 void eventLogInit(void);
+void eventLogReload(const char *oldPath);
 void eventLogClose(void);
+char *jsonEscapeBuf(char *dst, size_t dstsz, const char *src);
 bool eventLogReports(void);
 void eventLog(const char *type, uint32_t group, const struct IfDesc *ifp,
               uint32_t host, const char *extra, ...)
@@ -377,12 +404,13 @@ void free_all_callouts(void);
 void callout_run(msec_t now);
 int timer_nextTimer(msec_t now);
 int timer_setTimer(int, timer_f, void *);
+void timer_clearByFunc(timer_f action);
 
 /* confread.c
  */
-#define MAX_TOKEN_LENGTH    255
+#define MAX_TOKEN_LENGTH    1024
 
-int openConfigFile(char *filename);
+int openConfigFile(const char *filename);
 void closeConfigFile(void);
 char* nextConfigToken(void);
 char* getCurrentConfigToken(void);

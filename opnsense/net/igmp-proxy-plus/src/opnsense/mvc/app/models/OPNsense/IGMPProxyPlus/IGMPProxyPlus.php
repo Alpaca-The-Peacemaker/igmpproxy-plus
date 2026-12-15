@@ -37,9 +37,19 @@ class IGMPProxyPlus extends BaseModel
     {
         $messages = parent::performValidation($validateFullModel);
 
+        $qi = (int)(string)$this->general->query_interval;
+        $qri = (int)(string)$this->general->query_response_interval;
+        if ($qi > 0 && $qri > 0 && $qri >= $qi) {
+            $messages->appendMessage(new Message(
+                gettext('Query response interval must be smaller than Query interval.'),
+                'general.query_response_interval'
+            ));
+        }
+
         $seen = [];
         $upstream = 0;
         $downstream = 0;
+        $querier = 0;
         foreach ($this->interfaces->interface->iterateItems() as $uuid => $intf) {
             if ((string)$intf->enabled != '1') {
                 continue;
@@ -52,18 +62,28 @@ class IGMPProxyPlus extends BaseModel
                 ));
             }
             $seen[$name] = true;
-            if ((string)$intf->direction == 'upstream') {
+            $dir = (string)$intf->direction;
+            if ($dir === 'upstream') {
                 $upstream++;
+            } elseif ($dir === 'querier') {
+                $querier++;
             } else {
                 $downstream++;
             }
         }
 
-        if ((string)$this->general->enabled == '1' && ($upstream == 0 || $downstream == 0)) {
-            $messages->appendMessage(new Message(
-                gettext('Enable at least one upstream and one downstream interface on the Interfaces tab.'),
-                'general.enabled'
-            ));
+        if ((string)$this->general->enabled == '1') {
+            if ($downstream > 0 && $upstream == 0) {
+                $messages->appendMessage(new Message(
+                    gettext('Enable at least one upstream interface when downstream interfaces are configured.'),
+                    'general.enabled'
+                ));
+            } elseif ($downstream == 0 && $querier == 0) {
+                $messages->appendMessage(new Message(
+                    gettext('Enable at least one downstream (with an upstream) or querier-only interface on the Interfaces tab.'),
+                    'general.enabled'
+                ));
+            }
         }
 
         return $messages;

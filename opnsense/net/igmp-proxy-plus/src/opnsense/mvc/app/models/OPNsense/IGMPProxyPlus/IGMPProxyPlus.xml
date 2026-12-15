@@ -78,7 +78,7 @@
             <host_limit type="IntegerField">
                 <Default>256</Default>
                 <Required>Y</Required>
-                <MinimumValue>0</MinimumValue>
+                <MinimumValue>1</MinimumValue>
                 <MaximumValue>65535</MaximumValue>
             </host_limit>
             <max_groups type="IntegerField">
@@ -123,6 +123,21 @@
                 <MaximumValue>3600</MaximumValue>
                 <ValidationMessage>Stalled stream alert must be between 0 and 3600 seconds.</ValidationMessage>
             </stall_timeout>
+            <event_log type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </event_log>
+            <event_log_size type="IntegerField">
+                <Default>1024</Default>
+                <Required>Y</Required>
+                <MinimumValue>16</MinimumValue>
+                <MaximumValue>65536</MaximumValue>
+                <ValidationMessage>Event log size must be between 16 and 65536 KiB.</ValidationMessage>
+            </event_log_size>
+            <event_log_reports type="BooleanField">
+                <Default>1</Default>
+                <Required>Y</Required>
+            </event_log_reports>
         </general>
         <interfaces>
             <interface type="ArrayField">

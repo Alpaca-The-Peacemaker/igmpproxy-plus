@@ -123,6 +123,24 @@
         <help>A stream that devices receive and that carried data (at least 500 kbit/s) but has had none for this long is reported as stalled on the Status and Events pages. 0 = off.</help>
     </field>
     <field>
+        <id>igmpproxyplus.general.event_log</id>
+        <label>Event log</label>
+        <type>checkbox</type>
+        <help>Keep a JSON Lines history of joins, leaves, stream starts and stops, timeouts and queries in /var/log/igmpproxy-plus-events.jsonl.</help>
+    </field>
+    <field>
+        <id>igmpproxyplus.general.event_log_size</id>
+        <label>Event log size (KiB)</label>
+        <type>text</type>
+        <help>Rotate /var/log/igmpproxy-plus-events.jsonl to .1 once it reaches this size (at most twice this size is kept).</help>
+    </field>
+    <field>
+        <id>igmpproxyplus.general.event_log_reports</id>
+        <label>Log periodic reports and queries</label>
+        <type>checkbox</type>
+        <help>Also log routine periodic reports and general queries. Turn off on large networks so the event log covers more history.</help>
+    </field>
+    <field>
         <id>igmpproxyplus.general.verbose</id>
         <label>Log level</label>
         <type>dropdown</type>

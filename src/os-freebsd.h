@@ -19,13 +19,17 @@
 
 #define INADDR_ALLIGMPV3_GROUP ((in_addr_t) 0xe0000016)
 
-static inline unsigned short ip_data_len(const struct ip *ip)
+static inline int ip_data_len(const struct ip *ip)
 {
+    int hdr = ip->ip_hl << 2;
 #if __FreeBSD_version >= 1100030
-    return ntohs(ip->ip_len) - (ip->ip_hl << 2);
+    int tot = ntohs(ip->ip_len);
+    return tot >= hdr ? tot - hdr : -1;
 #elif __FreeBSD_version >= 900044
-    return ip->ip_len - (ip->ip_hl << 2);
+    int tot = ip->ip_len;
+    return tot >= hdr ? tot - hdr : -1;
 #else
+    (void)hdr;
     return ip->ip_len;
 #endif
 }

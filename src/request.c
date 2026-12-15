@@ -34,45 +34,16 @@
 /**
 *   request.c
 *
-*   Functions for recieveing and processing IGMP requests.
-*
+*   Functions for receiving and processing IGMP requests and queries.
 */
 
 #include "igmpproxy.h"
-
-/**
-*   224.0.0.0/24 is link-local (RFC 5771): never routed, so memberships
-*   there (mDNS, LLMNR, ...) must not be proxied upstream.
-*/
-static bool linkLocalGroup(uint32_t group) {
-    return (ntohl(group) & 0xffffff00) == 0xe0000000;
-}
-
-/**
-*   Checks the downstream black/whitelist for a group on an interface.
-*/
-static bool groupAllowedOn(struct IfDesc *Dp, uint32_t group) {
-    bool                 allow_list = false;
-    struct SubnetList   *match = NULL;
-    struct SubnetList   *sn;
-
-    if (Dp->allowedgroups == NULL)
-        return true;
-
-    for(sn = Dp->allowedgroups; sn != NULL; sn = sn->next) {
-        if (sn->allow)
-            allow_list = true;
-        if((group & sn->subnet_mask) == sn->subnet_addr)
-            match = sn;
-    }
-    return (!allow_list && match == NULL) ||
-           (allow_list && match != NULL && match->allow);
-}
 
 static void sendQuery(struct IfDesc *Dp, uint32_t dst, uint32_t group, unsigned int maxRespMs, int forceV2);
 static void querierLeave(struct IfDesc *Dp, uint32_t group);
 static void querierReport(struct IfDesc *Dp, uint32_t group, uint32_t src);
 static msec_t querierGroupsTick(msec_t now);
+static unsigned int igmpv3Decode(unsigned char c);
 
 /**
 *   Handles incoming membership reports, and
@@ -81,7 +52,7 @@ static msec_t querierGroupsTick(msec_t now);
 void acceptGroupReport(uint32_t src, uint32_t group, int version) {
     struct IfDesc  *sourceVif;
 
-    if(!IN_MULTICAST( ntohl(group) )) {
+    if (!IN_MULTICAST(ntohl(group))) {
         my_log(LOG_WARNING, 0, "The group address %s is not a valid Multicast group.",
             inetFmt(group, s1));
         return;
@@ -92,30 +63,28 @@ void acceptGroupReport(uint32_t src, uint32_t group, int version) {
         return;
     }
 
-    sourceVif = getIfByAddress( src );
-    if(sourceVif == NULL) {
+    sourceVif = getIfByAddress(src);
+    if (sourceVif == NULL) {
         my_log(LINKLOCAL_SRC(src) ? LOG_INFO : LOG_WARNING, 0, "No interfaces found for source %s",
-            inetFmt(src,s1));
+            inetFmt(src, s1));
         return;
     }
 
-    if(sourceVif->InAdr.s_addr == src) {
+    if (sourceVif->InAdr.s_addr == src) {
         my_log(LOG_DEBUG, 0, "The IGMP message was from myself. Ignoring.");
         return;
     }
 
     if (sourceVif->state == IF_STATE_QUERIER) {
-        // Querier only: nothing is forwarded here, the report only shows
-        // that the snooping switches will see members answer.
         if (eventLogReports())
             eventLog("report", group, sourceVif, src, "\"igmp\":%d,\"role\":\"querier\"", version);
         querierReport(sourceVif, group, src);
         return;
     }
 
-    if(sourceVif->state != IF_STATE_DOWNSTREAM) {
+    if (sourceVif->state != IF_STATE_DOWNSTREAM) {
         my_log(LOG_INFO, 0, "Membership report was received on %s. Ignoring.",
-            sourceVif->state==IF_STATE_UPSTREAM?"the upstream interface":"a disabled interface");
+            sourceVif->state == IF_STATE_UPSTREAM ? "the upstream interface" : "a disabled interface");
         return;
     }
 
@@ -126,18 +95,17 @@ void acceptGroupReport(uint32_t src, uint32_t group, int version) {
     }
 
     my_log(LOG_DEBUG, 0, "Report for %s from %s on %s (VIF %d)",
-        inetFmt(group,s1), inetFmt(src,s2), sourceVif->Name, sourceVif->index);
+        inetFmt(group, s1), inetFmt(src, s2), sourceVif->Name, sourceVif->index);
     insertRoute(group, sourceVif->index, src, version);
 }
 
 /**
-*   Receives and handles a group leave message (IGMPv2 leave or
-*   IGMPv3 TO_IN{} / IS_IN{} with no sources).
+*   Receives and handles a group leave message (IGMPv2 leave or IGMPv3 TO_IN{}).
 */
 void acceptLeaveMessage(uint32_t src, uint32_t group) {
     struct IfDesc   *sourceVif;
 
-    if(!IN_MULTICAST( ntohl(group) )) {
+    if (!IN_MULTICAST(ntohl(group))) {
         my_log(LOG_WARNING, 0, "The group address %s is not a valid Multicast group.",
             inetFmt(group, s1));
         return;
@@ -148,12 +116,15 @@ void acceptLeaveMessage(uint32_t src, uint32_t group) {
         return;
     }
 
-    sourceVif = getIfByAddress( src );
-    if(sourceVif == NULL) {
+    sourceVif = getIfByAddress(src);
+    if (sourceVif == NULL) {
         my_log(LINKLOCAL_SRC(src) ? LOG_INFO : LOG_WARNING, 0, "No interfaces found for source %s",
-            inetFmt(src,s1));
+            inetFmt(src, s1));
         return;
     }
+
+    if (sourceVif->InAdr.s_addr == src)
+        return;
 
     if (sourceVif->state == IF_STATE_QUERIER) {
         eventLog("leave", group, sourceVif, src, "\"role\":\"querier\"");
@@ -161,7 +132,7 @@ void acceptLeaveMessage(uint32_t src, uint32_t group) {
         return;
     }
 
-    if(sourceVif->state != IF_STATE_DOWNSTREAM) {
+    if (sourceVif->state != IF_STATE_DOWNSTREAM) {
         my_log(LOG_DEBUG, 0, "The found if for %s was not downstream. Ignoring leave request.",
                inetFmt(src, s1));
         return;
@@ -170,6 +141,28 @@ void acceptLeaveMessage(uint32_t src, uint32_t group) {
     my_log(LOG_DEBUG, 0, "Leave for %s from %s on %s",
         inetFmt(group, s1), inetFmt(src, s2), sourceVif->Name);
     routeLeave(group, sourceVif->index, src);
+}
+
+/**
+*   IGMPv3 BLOCK_OLD_SOURCES: sent when an INCLUDE({S}) receiver leaves a
+*   source-specific stream (RFC 3376 5.1). Triggers a group-specific query
+*   check so forwarding stops within LMQC*LMQI if no sources remain wanted.
+*/
+void acceptBlockSources(uint32_t src, uint32_t group) {
+    struct IfDesc *sourceVif;
+
+    if (!IN_MULTICAST(ntohl(group)) || linkLocalGroup(group))
+        return;
+    sourceVif = getIfByAddress(src);
+    if (sourceVif == NULL || sourceVif->InAdr.s_addr == src)
+        return;
+    if (sourceVif->state == IF_STATE_QUERIER) {
+        querierLeave(sourceVif, group);
+        return;
+    }
+    if (sourceVif->state != IF_STATE_DOWNSTREAM)
+        return;
+    routeBlockSources(group, sourceVif->index, src);
 }
 
 /**
@@ -186,9 +179,11 @@ static int maxRespCode(unsigned int ms) {
 
 /**
 *   RFC 3376 4.1.1 / 4.1.7: values from 128 on use an 8 bit floating point
-*   format, value = (mant | 0x10) << (exp + 3). Rounds down.
+*   format, value = (mant | 0x10) << (exp + 3).
+*   Max Resp Code rounds down (hosts answer before our deadline);
+*   QQIC rounds up (snooping switches never expire ports before our next query).
 */
-static int igmpv3Code(unsigned int v) {
+static int igmpv3CodeFloor(unsigned int v) {
     unsigned int exp = 0;
 
     if (v < 128)
@@ -200,11 +195,17 @@ static int igmpv3Code(unsigned int v) {
     return (int)(0x80 | (exp << 4) | ((v >> (exp + 3)) & 0x0f));
 }
 
+static int igmpv3CodeCeil(unsigned int v) {
+    int c = igmpv3CodeFloor(v);
+    if (c < 0xff && igmpv3Decode((unsigned char)c) < v)
+        c++;
+    return c;
+}
+
 /**
 *   Sends a membership query on one interface: general (group 0) or group
 *   specific. IGMPv3 queries (RFC 3376 4.1) add S/QRV, QQIC and a zero
-*   source count after the IGMPv2 header; IGMPv2 hosts accept them as v2
-*   queries.
+*   source count after the IGMPv2 header.
 */
 static void sendQuery(struct IfDesc *Dp, uint32_t dst, uint32_t group, unsigned int maxRespMs, int forceV2) {
     struct Config *conf = getCommonConfig();
@@ -218,20 +219,17 @@ static void sendQuery(struct IfDesc *Dp, uint32_t dst, uint32_t group, unsigned 
         unsigned int qrv = Dp->robustness ? Dp->robustness : conf->robustnessValue;
 
         data[0] = (unsigned char)(qrv > 7 ? 0 : qrv);          /* Resv | S=0 | QRV */
-        data[1] = (unsigned char)igmpv3Code(conf->queryInterval / 1000);  /* QQIC */
+        data[1] = (unsigned char)igmpv3CodeCeil(conf->queryInterval / 1000); /* QQIC */
         data[2] = 0;                                            /* number of sources */
         data[3] = 0;
         sendIgmp(Dp->InAdr.s_addr, dst, IGMP_MEMBERSHIP_QUERY,
-                 igmpv3Code(tenths), group, 4, Dp->ifIndex);
+                 igmpv3CodeFloor(tenths), group, 4, Dp->ifIndex);
     } else {
         sendIgmp(Dp->InAdr.s_addr, dst, IGMP_MEMBERSHIP_QUERY,
                  maxRespCode(maxRespMs), group, 0, Dp->ifIndex);
     }
 }
 
-/**
-*   Sends one group specific query on one interface.
-*/
 /**
 *   Group specific queries go out in IGMPv2 format when an IGMPv1/v2 host
 *   reported the group on this interface (forceV2): some IPTV set-top boxes
@@ -252,18 +250,20 @@ void sendGroupSpecificQuery(struct IfDesc *Dp, uint32_t group, int forceV2) {
 }
 
 /**
-*   Sends a general query on every downstream VIF, without touching the
-*   periodic query timer. 'why' ends up in the event log
-*   ("periodic", "startup", "requested").
+*   Sends a general query on one downstream or querier interface.
 */
-static void sendGeneralQueryOn(struct IfDesc *Dp, const char *why) {
-    struct  Config  *conf = getCommonConfig();
+void sendGeneralQueryOnIf(struct IfDesc *Dp, const char *why) {
+    struct Config *conf = getCommonConfig();
+
+    if (!Dp || !Dp->InAdr.s_addr || (Dp->Flags & IFF_LOOPBACK) ||
+        (Dp->state != IF_STATE_DOWNSTREAM && Dp->state != IF_STATE_QUERIER))
+        return;
 
     sendQuery(Dp, allhosts_group, 0, conf->queryResponseInterval, 0);
 
     my_log(LOG_DEBUG, 0, "Sent membership query from %s ifIndex %d to %s. Max resp: %ums",
-        inetFmt(Dp->InAdr.s_addr,s1), Dp->ifIndex,
-        inetFmt(allhosts_group,s2), conf->queryResponseInterval);
+        inetFmt(Dp->InAdr.s_addr, s1), Dp->ifIndex,
+        inetFmt(allhosts_group, s2), conf->queryResponseInterval);
     if (eventLogReports() || strcmp(why, "periodic"))
         eventLog("query", 0, Dp, 0, "\"kind\":\"general\",\"igmp\":%u,\"max_resp_ms\":%u,\"why\":\"%s\"",
                  ifQueryVersion(Dp), conf->queryResponseInterval, why);
@@ -274,25 +274,25 @@ static void sendGeneralQueryOn(struct IfDesc *Dp, const char *why) {
  * where another querier is active ("igmpproxy -Q" / refresh button).
  */
 static void sendGeneralQueries(const char *why, int force) {
-    struct  IfDesc  *Dp;
-    int             Ix;
+    struct IfDesc *Dp;
+    unsigned Ix;
+    msec_t now = now_ms();
 
-    for ( Ix = 0; (Dp = getIfByIx(Ix)); Ix++ ) {
-        if ( !Dp->InAdr.s_addr || (Dp->Flags & IFF_LOOPBACK) ||
-             (Dp->state != IF_STATE_DOWNSTREAM && Dp->state != IF_STATE_QUERIER))
+    for (Ix = 0; (Dp = getIfByIx(Ix)); Ix++) {
+        if (!Dp->InAdr.s_addr || (Dp->Flags & IFF_LOOPBACK) ||
+            (Dp->state != IF_STATE_DOWNSTREAM && Dp->state != IF_STATE_QUERIER))
             continue;
-        if (!force && Dp->otherQuerierUntil) {
+        if (!force && Dp->otherQuerierUntil > now) {
             my_log(LOG_DEBUG, 0, "Not the querier on %s (%s is): no general query",
                    Dp->Name, inetFmt(Dp->otherQuerier, s1));
             continue;
         }
-        sendGeneralQueryOn(Dp, why);
+        sendGeneralQueryOnIf(Dp, why);
     }
 }
 
 /**
-*   "igmpproxy -Q" / refresh button: ask every member to report now. The
-*   periodic schedule is left as it is.
+*   "igmpproxy -Q" / refresh button: ask every member to report now.
 */
 void sendGeneralQueriesNow(const char *why) {
     my_log(LOG_INFO, 0, "General query on all downstream interfaces (%s)", why);
@@ -300,22 +300,30 @@ void sendGeneralQueriesNow(const char *why) {
 }
 
 /**
-*   Sends a general membership query on downstream VIFs and schedules the
-*   next one.
+*   Sends a general membership query on downstream VIFs and schedules the next one.
 */
 void sendGeneralMembershipQuery(void) {
-    struct  Config  *conf = getCommonConfig();
+    struct Config *conf = getCommonConfig();
 
     sendGeneralQueries(conf->startupQueryCount > 0 ? "startup" : "periodic", 0);
 
-    // Install timer for next general query...
-    if(conf->startupQueryCount > 1) {
+    if (conf->startupQueryCount > 1) {
         conf->startupQueryCount--;
-        timer_setTimer(conf->startupQueryInterval, (timer_f)sendGeneralMembershipQuery, NULL);
+        timer_setTimer((int)conf->startupQueryInterval, (timer_f)sendGeneralMembershipQuery, NULL);
     } else {
         conf->startupQueryCount = 0;
-        timer_setTimer(conf->queryInterval, (timer_f)sendGeneralMembershipQuery, NULL);
+        timer_setTimer((int)conf->queryInterval, (timer_f)sendGeneralMembershipQuery, NULL);
     }
+}
+
+/**
+*   Updates the periodic general query callout after a live SIGHUP reload.
+*/
+void rescheduleGeneralQuery(void) {
+    struct Config *conf = getCommonConfig();
+    conf->startupQueryCount = 0;
+    timer_clearByFunc((timer_f)sendGeneralMembershipQuery);
+    timer_setTimer((int)conf->queryInterval, (timer_f)sendGeneralMembershipQuery, NULL);
 }
 
 /**
@@ -329,12 +337,7 @@ static unsigned int igmpv3Decode(unsigned char c) {
 
 /**
 *   A query from another router. With querier election on, the router
-*   with the lowest address is the querier (RFC 2236 3, RFC 3376 6.6.2):
-*   while one with a lower address than ours is active, we send no general
-*   queries on that interface. We keep listening to the reports that answer
-*   it, so forwarding works as before. Group specific queries after a leave
-*   on a downstream interface are still ours: how fast a stream stops must
-*   not depend on another router (documented deviation from the RFC).
+*   with the lowest address is the querier (RFC 2236 3, RFC 3376 6.6.2).
 */
 void acceptQuery(uint32_t src, uint32_t group, const unsigned char *igmp, int len) {
     struct IfDesc *Dp;
@@ -355,6 +358,13 @@ void acceptQuery(uint32_t src, uint32_t group, const unsigned char *igmp, int le
                inetFmt(src, s1), Dp->Name);
         return;
     }
+    // Ignore queries from an intermediate third router with a higher IP than the elected querier
+    if (Dp->otherQuerierUntil > now && Dp->otherQuerier &&
+        ntohl(src) > ntohl(Dp->otherQuerier)) {
+        my_log(LOG_DEBUG, 0, "Query from %s on %s: higher than active querier %s, ignoring",
+               inetFmt(src, s1), Dp->Name, inetFmt(Dp->otherQuerier, s2));
+        return;
+    }
 
     if (len >= 12) {                       /* IGMPv3 query */
         maxResp = igmpv3Decode(igmp[1]) * 100;
@@ -366,7 +376,7 @@ void acceptQuery(uint32_t src, uint32_t group, const unsigned char *igmp, int le
     if (maxResp == 0)
         maxResp = 10000;
 
-    if (Dp->otherQuerier != src) {
+    if (Dp->otherQuerier != src || Dp->otherQuerierUntil <= now) {
         my_log(LOG_NOTICE, 0, "%s: %s is the querier (lower address than ours), no general queries from us",
                Dp->Name, inetFmt(src, s1));
         eventLog("querier_lost", 0, Dp, src, NULL);
@@ -376,22 +386,27 @@ void acceptQuery(uint32_t src, uint32_t group, const unsigned char *igmp, int le
         Dp->otherMaxResp = 0;
         Dp->otherRobustness = 0;
     }
-    if (group == 0) {
-        // Its query interval: learned from the gap between its general
-        // queries (only grows, so a refresh query does not shorten it)
-        if (Dp->otherLastGeneral) {
-            msec_t gap = now - Dp->otherLastGeneral;
-            if (gap >= 1000 && gap <= 3600000 && gap > Dp->otherQueryInterval)
+
+    if (qi > 0) {
+        Dp->otherQueryInterval = qi;
+    } else if (group == 0 && Dp->otherLastGeneral) {
+        // IGMPv1/v2 has no QQIC field: estimate from general query spacing,
+        // without ratcheting permanently upward on a single dropped query.
+        msec_t gap = now - Dp->otherLastGeneral;
+        if (gap >= 1000 && gap <= 3600000) {
+            if (!Dp->otherQueryInterval || gap <= (msec_t)Dp->otherQueryInterval * 3 / 2)
                 Dp->otherQueryInterval = (unsigned int)gap;
         }
-        Dp->otherLastGeneral = now;
     }
-    if (qi > Dp->otherQueryInterval)
-        Dp->otherQueryInterval = qi;
-    if (maxResp > Dp->otherMaxResp)
+    if (group == 0) {
+        Dp->otherLastGeneral = now;
         Dp->otherMaxResp = maxResp;
-    if (qrv > Dp->otherRobustness)
+    } else if (!Dp->otherMaxResp) {
+        Dp->otherMaxResp = maxResp;
+    }
+    if (qrv > 0)
         Dp->otherRobustness = qrv;
+
     Dp->otherQuerierUntil = now + ifOtherQuerierPresentInterval(Dp);
 }
 
@@ -402,7 +417,7 @@ void acceptQuery(uint32_t src, uint32_t group, const unsigned char *igmp, int le
 msec_t querierTick(msec_t now) {
     struct IfDesc *Dp;
     msec_t next = querierGroupsTick(now);
-    int Ix;
+    unsigned Ix;
 
     for (Ix = 0; (Dp = getIfByIx(Ix)); Ix++) {
         if (!Dp->otherQuerierUntil)
@@ -422,31 +437,38 @@ msec_t querierTick(msec_t now) {
         Dp->otherMaxResp = 0;
         Dp->otherRobustness = 0;
         if (Dp->InAdr.s_addr && (Dp->state == IF_STATE_DOWNSTREAM || Dp->state == IF_STATE_QUERIER))
-            sendGeneralQueryOn(Dp, "querier");
+            sendGeneralQueryOnIf(Dp, "querier");
     }
     return next;
 }
 
 /*
  * Groups on querier interfaces. Nothing is forwarded there; the table only
- * lets us behave like a querier for the snooping switches: after a leave
- * for a group that has members we ask (last member query count x interval)
- * so the switches can prune the port at once, and a repeated leave for a
- * group that is already being checked or gone is ignored.
+ * lets us behave like a querier for the snooping switches.
  */
 struct QuerierGroup {
     char         ifName[IF_NAMESIZE];
     uint32_t     group;
     uint32_t     lastReporter;
-    msec_t       expires;        // membership timer
-    msec_t       nextQuery;      // next group specific query while checking
-    unsigned int left;           // group specific queries still to send
-    int          checking;       // a leave is being checked (until a report or expiry)
+    msec_t       expires;
+    msec_t       nextQuery;
+    unsigned int left;
+    int          checking;
     struct QuerierGroup *next;
 };
 
 static struct QuerierGroup *querierGroups;
 static unsigned int querierGroupCount;
+
+void clearQuerierGroups(void) {
+    struct QuerierGroup *q, *n;
+    for (q = querierGroups; q; q = n) {
+        n = q->next;
+        free(q);
+    }
+    querierGroups = NULL;
+    querierGroupCount = 0;
+}
 
 static struct QuerierGroup *findQuerierGroup(const struct IfDesc *Dp, uint32_t group) {
     struct QuerierGroup *q;
@@ -461,7 +483,7 @@ static void querierReport(struct IfDesc *Dp, uint32_t group, uint32_t src) {
 
     if (q == NULL) {
         if (querierGroupCount >= getCommonConfig()->maxGroups)
-            return;              // flood: the table stays bounded
+            return;
         q = (struct QuerierGroup *)calloc(1, sizeof(*q));
         if (q == NULL)
             return;
@@ -474,7 +496,7 @@ static void querierReport(struct IfDesc *Dp, uint32_t group, uint32_t src) {
     }
     q->lastReporter = src;
     q->expires = now_ms() + ifGroupMembershipInterval(Dp);
-    q->left = 0;                 // a member answered: the check is over
+    q->left = 0;
     q->checking = 0;
 }
 
@@ -483,19 +505,15 @@ static void querierLeave(struct IfDesc *Dp, uint32_t group) {
     msec_t now = now_ms();
 
     if (q == NULL || q->checking)
-        return;                  // gone already, or being checked
-    if (Dp->otherQuerierUntil)
-        return;                  // the active querier asks, not us
+        return;
+    if (Dp->otherQuerierUntil > now)
+        return;
     q->checking = 1;
     q->left = ifLastMemberQueryCount(Dp);
     q->nextQuery = now;
     q->expires = now + (msec_t)q->left * ifLastMemberQueryInterval(Dp);
 }
 
-/*
- * Group specific queries and membership timers of querier interfaces.
- * Returns the next deadline (0 = none).
- */
 static msec_t querierGroupsTick(msec_t now) {
     struct QuerierGroup **pp, *q;
     msec_t next = 0;
@@ -511,7 +529,7 @@ static msec_t querierGroupsTick(msec_t now) {
             continue;
         }
         if (q->left && q->nextQuery <= now) {
-            if (!Dp->otherQuerierUntil)
+            if (Dp->otherQuerierUntil <= now)
                 sendGroupSpecificQuery(Dp, q->group, 0);
             q->left--;
             q->nextQuery = now + ifLastMemberQueryInterval(Dp);
@@ -525,9 +543,6 @@ static msec_t querierGroupsTick(msec_t now) {
     return next;
 }
 
-/*
- * Status JSON: the groups seen on a querier interface.
- */
 void querierGroupsJson(FILE *f, const struct IfDesc *Dp, msec_t now) {
     struct QuerierGroup *q;
     char a[32], b[32];

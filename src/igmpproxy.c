@@ -33,33 +33,33 @@
 */
 /**
 *   igmpproxy.c - The main file for the IGMP proxy application.
-*
-*   February 2005 - Johnny Egeland
 */
-
-/* getopt() and clock_getime() */
-#ifndef _POSIX_C_SOURCE
-#define _POSIX_C_SOURCE 200112L
-#endif
 
 #include "igmpproxy.h"
 
-static const char Usage[] =
-"Usage: igmpproxy [-h] [-n] [-d] [-v [-v]] <configfile>\n"
-"       igmpproxy -t <configfile>\n"
-"       igmpproxy -S|-E|-Q [statussocket]\n"
-"\n"
-"   -h   Display this help screen\n"
-"   -n   Do not run as a daemon\n"
-"   -d   Run in debug mode. Output all messages on stderr. Implies -n.\n"
-"   -v   Be verbose. Give twice to see even debug messages.\n"
-"   -t   Check the configuration file and exit.\n"
-"   -S   Print the live group table as JSON (default: /var/run/igmpproxy.sock, then /var/run/igmpproxy-plus.sock).\n"
-"   -E   Print the event log: joins, leaves, timeouts, queries (JSON Lines).\n"
-"   -Q   Send a general query now, so every member reports again.\n"
-"\n"
-PACKAGE_STRING "\n"
-;
+static void printUsage(const char *prog) {
+    const char *p = (prog && *prog) ? prog : "igmpproxy";
+    const char *slash = strrchr(p, '/');
+    if (slash && slash[1])
+        p = slash + 1;
+    fprintf(stderr,
+        "Usage: %s [-h] [-n] [-d] [-v [-v]] <configfile>\n"
+        "       %s -t <configfile>\n"
+        "       %s -S|-E|-Q|-R [statussocket]\n"
+        "\n"
+        "   -h   Display this help screen\n"
+        "   -n   Do not run as a daemon\n"
+        "   -d   Run in debug mode. Output all messages on stderr. Implies -n.\n"
+        "   -v   Be verbose. Give twice to see even debug messages.\n"
+        "   -t   Check the configuration file and exit.\n"
+        "   -S   Print the live group table as JSON (default: /var/run/igmpproxy.sock, then /var/run/igmpproxy-plus.sock).\n"
+        "   -E   Print the event log: joins, leaves, timeouts, queries (JSON Lines).\n"
+        "   -Q   Send a general query now, so every member reports again.\n"
+        "   -R   Reload the configuration file in-place without dropping active streams.\n"
+        "\n"
+        PACKAGE_STRING "\n",
+        p, p, p);
+}
 
 // Local function Prototypes
 static void signalHandler(int);
@@ -68,23 +68,19 @@ void    igmpProxyCleanUp(void);
 void    igmpProxyRun(void);
 
 // Global vars...
-static int sighandled = 0;
+static volatile sig_atomic_t sighandled = 0;
 #define GOT_SIGINT  0x01
 #define GOT_SIGHUP  0x02
-#define GOT_SIGUSR1 0x04
-#define GOT_SIGUSR2 0x08
 
-// Holds the indeces of the upstream IF...
+static const char *daemonConfigPath = NULL;
+static sigset_t origSigMask;
+
+// Holds the indices of the upstream IF...
 int     upStreamIfIdx[MAX_UPS_VIFS];
 
 // Daemon start time (monotonic ms)
 msec_t  startTime;
 
-/**
-*   Program main method. Is invoked when the program is started
-*   on commandline. The number of commandline arguments, and a
-*   pointer to the arguments are received on the line...
-*/
 int main( int ArgCn, char *ArgVc[] ) {
 
     int c, devnull = -1;
@@ -95,10 +91,9 @@ int main( int ArgCn, char *ArgVc[] ) {
     struct Config *config = NULL;
     struct passwd *pw = NULL;
 
-    srand(time(NULL) * getpid());
+    srand((unsigned int)(time(NULL) ^ getpid()));
 
-    // Parse the commandline options and setup basic settings..
-    while ((c = getopt(ArgCn, ArgVc, "vdnhtSEQ")) != -1) {
+    while ((c = getopt(ArgCn, ArgVc, "vdnhtSEQR")) != -1) {
         switch (c) {
         case 't':
             TestConfig = true;
@@ -112,6 +107,9 @@ int main( int ArgCn, char *ArgVc[] ) {
             break;
         case 'Q':
             ClientCmd = "query";
+            break;
+        case 'R':
+            ClientCmd = "reload";
             break;
         case 'n':
             NotAsDaemon = true;
@@ -127,12 +125,11 @@ int main( int ArgCn, char *ArgVc[] ) {
                 LogLevel = LOG_INFO;
             break;
         case 'h':
-            fputs(Usage, stderr);
+            printUsage(ArgVc[0]);
             exit(0);
-            break;
         default:
+            printUsage(ArgVc[0]);
             exit(1);
-            break;
         }
     }
 
@@ -141,8 +138,6 @@ int main( int ArgCn, char *ArgVc[] ) {
         if (optind < ArgCn) {
             sock = ArgVc[optind];
         } else {
-            // No socket given: try the stock name, then the name the OPNsense
-            // plugin (and side-by-side installs) use, so -S works out of the box.
             static const char *defaults[] = { "/var/run/igmpproxy.sock",
                                               "/var/run/igmpproxy-plus.sock", NULL };
             int i;
@@ -162,11 +157,10 @@ int main( int ArgCn, char *ArgVc[] ) {
         fputs("You must specify the configuration file.\n", stderr);
         exit(1);
     }
-    char *configFilePath = ArgVc[optind];
+    daemonConfigPath = ArgVc[optind];
 
     if (TestConfig) {
-        // loadConfig() exits non-zero on hard errors
-        if (!loadConfig(configFilePath)) {
+        if (!loadConfig(daemonConfigPath)) {
             fputs("igmpproxy: configuration is invalid\n", stderr);
             exit(1);
         }
@@ -174,36 +168,29 @@ int main( int ArgCn, char *ArgVc[] ) {
         exit(0);
     }
 
-    // Chech that we are root
     if (geteuid() != 0) {
-       fprintf(stderr, "igmpproxy: must be root\n");
-       exit(1);
+        fprintf(stderr, "igmpproxy: must be root\n");
+        exit(1);
     }
 
     openlog("igmpproxy", LOG_PID, LOG_USER);
-
-    // Write debug notice with file path...
-    my_log(LOG_DEBUG, 0, "Searching for config file at '%s'" , configFilePath);
+    my_log(LOG_DEBUG, 0, "Searching for config file at '%s'", daemonConfigPath);
 
     do {
-
-        // Loads the config file...
-        if( ! loadConfig( configFilePath ) ) {
+        if (!loadConfig(daemonConfigPath)) {
             my_log(LOG_ERR, 0, "Unable to load config file...");
             break;
         }
 
-        // Initializes the deamon.
-        if ( !igmpProxyInit() ) {
+        if (!igmpProxyInit()) {
             my_log(LOG_ERR, 0, "Unable to initialize IGMPproxy.");
             break;
         }
 
-        // Open /dev/null before chrooting.
         if (!NotAsDaemon) {
             devnull = open("/dev/null", O_RDWR);
             if (devnull == -1)
-                my_log(LOG_ERR, 0, "unable to open /dev/null");
+                my_log(LOG_ERR, errno, "unable to open /dev/null");
         }
 
         config = getCommonConfig();
@@ -214,108 +201,104 @@ int main( int ArgCn, char *ArgVc[] ) {
                 my_log(LOG_ERR, 0, "unknown user %s", config->user);
         }
 
-        if (config->chroot[0])
+        if (config->chroot[0]) {
             if (chroot(config->chroot) != 0 || chdir("/") != 0)
-                my_log(LOG_ERR, 0, "unable to chroot to %s",
-                  config->chroot);
+                my_log(LOG_ERR, errno, "unable to chroot to %s", config->chroot);
+        }
 
-        if (pw != NULL)
+        if (pw != NULL) {
             if (setgroups(1, &pw->pw_gid) != 0 ||
-              setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) != 0 ||
-              setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid) != 0)
-                my_log(LOG_ERR, 0, "unable to drop privileges to %s",
-                  config->user);
+#if defined(__NetBSD__)
+                setgid(pw->pw_gid) != 0 || setegid(pw->pw_gid) != 0 ||
+                setuid(pw->pw_uid) != 0 || seteuid(pw->pw_uid) != 0
+#else
+                setresgid(pw->pw_gid, pw->pw_gid, pw->pw_gid) != 0 ||
+                setresuid(pw->pw_uid, pw->pw_uid, pw->pw_uid) != 0
+#endif
+            )
+                my_log(LOG_ERR, errno, "unable to drop privileges to %s", config->user);
+        }
 
-        if ( !NotAsDaemon ) {
+        if (!NotAsDaemon) {
+            pid_t pid = fork();
+            if (pid < 0)
+                my_log(LOG_ERR, errno, "fork failed");
+            if (pid > 0)
+                exit(0);
 
-            // Only daemon goes past this line...
-            if (fork()) exit(0);
-
-            // Detach daemon from terminal
-            if ( close( 0 ) < 0 || close( 1 ) < 0 || close( 2 ) < 0 ||
-              dup2( devnull, 0 ) < 0 || dup2( devnull, 1 ) < 0 ||
-              dup2( devnull, 2 ) < 0 || setpgid( 0, 0 ) < 0 ) {
-                my_log( LOG_ERR, errno, "failed to detach daemon" );
+            if (setsid() < 0 ||
+                dup2(devnull, STDIN_FILENO) < 0 ||
+                dup2(devnull, STDOUT_FILENO) < 0 ||
+                dup2(devnull, STDERR_FILENO) < 0) {
+                my_log(LOG_ERR, errno, "failed to detach daemon");
             }
-            if (devnull > 2)
+            if (devnull > STDERR_FILENO)
                 close(devnull);
         }
 
-        // Go to the main loop.
         igmpProxyRun();
-
-        // Clean up
         igmpProxyCleanUp();
 
-    } while ( false );
+    } while (false);
 
-    // Inform that we are exiting.
     my_log(LOG_INFO, 0, "Shutdown complete....");
-
     exit(0);
 }
 
-/**
-*   Handles the initial startup of the daemon.
-*/
 int igmpProxyInit(void) {
     struct sigaction sa;
+    sigset_t blockSet;
     int Err;
 
-    // A status client that disconnects mid-reply must not kill the proxy.
     signal(SIGPIPE, SIG_IGN);
 
+    memset(&sa, 0, sizeof(sa));
     sa.sa_handler = signalHandler;
-    sa.sa_flags = 0;    /* Interrupt system calls */
+    sa.sa_flags = 0;
     sigemptyset(&sa.sa_mask);
     sigaction(SIGTERM, &sa, NULL);
     sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGHUP, &sa, NULL);
 
-    // Loads configuration for Physical interfaces...
+    // Block caught signals outside pselect() so no signal can race the loop check
+    sigemptyset(&blockSet);
+    sigaddset(&blockSet, SIGTERM);
+    sigaddset(&blockSet, SIGINT);
+    sigaddset(&blockSet, SIGHUP);
+    sigprocmask(SIG_BLOCK, &blockSet, &origSigMask);
+
     buildIfVc();
-
-    // Configures IF states and settings
     configureVifs();
 
-    switch ( Err = enableMRouter() ) {
+    switch (Err = enableMRouter()) {
     case 0: break;
-    case EADDRINUSE: my_log( LOG_ERR, EADDRINUSE, "MC-Router API already in use" ); break;
-    default: my_log( LOG_ERR, Err, "MRT_INIT failed" );
+    case EADDRINUSE: my_log(LOG_ERR, EADDRINUSE, "MC-Router API already in use"); break;
+    default: my_log(LOG_ERR, Err, "MRT_INIT failed");
     }
 
-    /* create VIFs for all IP, non-loop interfaces
-     */
     {
         unsigned Ix;
         struct IfDesc *Dp;
-        int     vifcount = 0, upsvifcount = 0, downcount = 0, queriercount = 0;
+        int vifcount = 0, upsvifcount = 0, downcount = 0, queriercount = 0;
 
-        // init array to "not set"
-        for ( Ix = 0; Ix < MAX_UPS_VIFS; Ix++)
-        {
+        for (Ix = 0; Ix < MAX_UPS_VIFS; Ix++)
             upStreamIfIdx[Ix] = -1;
-        }
 
-        for ( Ix = 0; (Dp = getIfByIx(Ix)); Ix++ ) {
-
-            if ( Dp->InAdr.s_addr && ! (Dp->Flags & IFF_LOOPBACK) ) {
-                if(Dp->state == IF_STATE_UPSTREAM) {
-                    if (upsvifcount < MAX_UPS_VIFS -1)
-                    {
-                        my_log(LOG_DEBUG, 0, "Found upstrem IF #%d, will assing as upstream Vif %d",
+        for (Ix = 0; (Dp = getIfByIx(Ix)); Ix++) {
+            if (Dp->InAdr.s_addr && !(Dp->Flags & IFF_LOOPBACK)) {
+                if (Dp->state == IF_STATE_UPSTREAM) {
+                    if (upsvifcount < MAX_UPS_VIFS) {
+                        my_log(LOG_DEBUG, 0, "Found upstream IF #%d, assigning as upstream VIF %u",
                             upsvifcount, Ix);
-                        upStreamIfIdx[upsvifcount++] = Ix;
+                        upStreamIfIdx[upsvifcount++] = (int)Ix;
                     } else {
-                        my_log(LOG_ERR, 0, "Cannot set VIF #%d as upstream as well. Mac upstream Vif count is %d",
+                        my_log(LOG_ERR, 0, "Cannot set VIF #%u as upstream as well. Max upstream VIF count is %d",
                             Ix, MAX_UPS_VIFS);
                     }
                 }
 
-                // Querier interfaces get a VIF too: the kernel then hands
-                // their IGMP reports and leaves to us like on a downstream
-                // interface. No route ever forwards to or from them.
                 if (Dp->state != IF_STATE_DISABLED) {
-                    addVIF( Dp );
+                    addVIF(Dp);
                     vifcount++;
                 }
                 if (Dp->state == IF_STATE_DOWNSTREAM)
@@ -325,15 +308,12 @@ int igmpProxyInit(void) {
             }
         }
 
-        // Only querier interfaces (no proxying) is a valid configuration.
-        if(0 == upsvifcount && (downcount > 0 || queriercount == 0)) {
+        if (upsvifcount == 0 && (downcount > 0 || queriercount == 0)) {
             my_log(LOG_ERR, 0, "There must be at least 1 Vif as upstream.");
         }
     }
 
-    // Enough upstream memberships for every channel (Linux default: 20)
     k_raise_memberships(getCommonConfig()->maxMemberships);
-    // Event log first, so the startup queries are in it too
     eventLogInit();
     {
         struct Config *c = getCommonConfig();
@@ -346,13 +326,9 @@ int igmpProxyInit(void) {
                  c->robustnessValue, c->queryInterval, c->queryResponseInterval,
                  c->lastMemberQueryInterval, c->lastMemberQueryCount, c->upstreamLeaveDelay);
     }
-    // Initialize IGMP
     initIgmp();
-    // Initialize Routing table
     initRouteTable();
-    // Initialize timer
     callout_init();
-    // Status socket (created before chroot / privilege drop)
     controlInit();
     startTime = now_ms();
 
@@ -360,22 +336,114 @@ int igmpProxyInit(void) {
 }
 
 /**
-*   Clean up all on exit...
+*   Reloads the configuration file in-place on SIGHUP or "igmpproxy -R".
+*   Active streams and upstream IGMP memberships stay uninterrupted.
 */
-void igmpProxyCleanUp(void) {
-    my_log( LOG_DEBUG, 0, "clean handler called" );
+bool reloadDaemonConfig(void) {
+    struct Config *c = getCommonConfig();
+    char oldEventLog[sizeof(c->eventLog)];
+    int oldUpStreamIfIdx[MAX_UPS_VIFS];
+    short oldState[MAX_IF];
+    unsigned char oldThresh[MAX_IF];
+    unsigned int oldRate[MAX_IF];
+    unsigned int oldVif[MAX_IF];
+    struct IfDesc *Dp;
+    unsigned Ix;
+    int upsvifcount = 0;
 
-    free_all_callouts();    // No more timeouts.
-    controlCleanUp();       // Remove status socket.
-    clearAllRoutes();       // Remove all routes.
-    disableMRouter();       // Disable the multirout API
+    if (!daemonConfigPath)
+        return false;
+    if (c->chroot[0]) {
+        my_log(LOG_WARNING, 0, "Live reload is not supported inside chroot");
+        return false;
+    }
+
+    snprintf(oldEventLog, sizeof(oldEventLog), "%s", c->eventLog);
+    memcpy(oldUpStreamIfIdx, upStreamIfIdx, sizeof(oldUpStreamIfIdx));
+    for (Ix = 0; Ix < MAX_IF; Ix++) {
+        Dp = getIfByIx(Ix);
+        oldState[Ix] = Dp ? Dp->state : IF_STATE_DISABLED;
+        oldThresh[Ix] = Dp ? Dp->threshold : DEFAULT_THRESHOLD;
+        oldRate[Ix] = Dp ? Dp->ratelimit : DEFAULT_RATELIMIT;
+        oldVif[Ix] = Dp ? Dp->index : (unsigned int)-1;
+    }
+
+    if (!reloadConfig(daemonConfigPath)) {
+        eventLog("reload_failed", 0, NULL, 0, NULL);
+        return false;
+    }
+
+    configureVifs();
+
+    for (Ix = 0; Ix < MAX_UPS_VIFS; Ix++)
+        upStreamIfIdx[Ix] = -1;
+
+    for (Ix = 0; (Dp = getIfByIx(Ix)); Ix++) {
+        bool wasActive = (oldState[Ix] != IF_STATE_DISABLED && oldVif[Ix] != (unsigned int)-1);
+        bool wasDownOrQ = (oldState[Ix] == IF_STATE_DOWNSTREAM || oldState[Ix] == IF_STATE_QUERIER);
+        bool nowActive = (Dp->InAdr.s_addr && !(Dp->Flags & IFF_LOOPBACK) && Dp->state != IF_STATE_DISABLED);
+        bool nowDownOrQ = (nowActive && (Dp->state == IF_STATE_DOWNSTREAM || Dp->state == IF_STATE_QUERIER));
+
+        if (oldState[Ix] == IF_STATE_DOWNSTREAM && (!nowActive || Dp->state != IF_STATE_DOWNSTREAM) &&
+            oldVif[Ix] < MAXVIFS) {
+            routeDropDownstreamVif(oldVif[Ix]);
+        }
+        if (wasDownOrQ && !nowDownOrQ) {
+            k_leave(Dp, allrouters_group);
+            k_leave(Dp, alligmp3_group);
+        }
+        if (nowActive && Dp->state == IF_STATE_UPSTREAM && upsvifcount < MAX_UPS_VIFS) {
+            upStreamIfIdx[upsvifcount++] = (int)Ix;
+        }
+        if (nowActive) {
+            if (!wasActive || Dp->index == (unsigned int)-1 ||
+                Dp->threshold != oldThresh[Ix] || Dp->ratelimit != oldRate[Ix]) {
+                addVIF(Dp);
+            }
+            if (!wasDownOrQ && nowDownOrQ) {
+                k_join(Dp, allrouters_group);
+                k_join(Dp, alligmp3_group);
+                sendGeneralQueryOnIf(Dp, "startup");
+            }
+        }
+    }
+
+    // Reconcile routes (leaves any removed upstream before we delVIF it)
+    routeTableOnReload(oldUpStreamIfIdx);
+
+    for (Ix = 0; (Dp = getIfByIx(Ix)); Ix++) {
+        bool nowActive = (Dp->InAdr.s_addr && !(Dp->Flags & IFF_LOOPBACK) && Dp->state != IF_STATE_DISABLED);
+        if (!nowActive && Dp->index != (unsigned int)-1)
+            delVIF(Dp);
+    }
+
+    c = getCommonConfig();
+    k_raise_memberships(c->maxMemberships);
+    eventLogReload(oldEventLog);
+    rescheduleGeneralQuery();
+    eventLog("reload", 0, NULL, 0,
+             "\"fastleave\":\"%s\",\"query_version\":%u,\"robustness\":%u,"
+             "\"query_interval_ms\":%u,\"query_response_interval_ms\":%u,"
+             "\"last_member_query_interval_ms\":%u,\"last_member_query_count\":%u,"
+             "\"upstream_leave_delay_ms\":%u",
+             fastLeaveName(c->fastLeave), c->queryVersion, c->robustnessValue,
+             c->queryInterval, c->queryResponseInterval,
+             c->lastMemberQueryInterval, c->lastMemberQueryCount, c->upstreamLeaveDelay);
+    return true;
+}
+
+void igmpProxyCleanUp(void) {
+    my_log(LOG_DEBUG, 0, "clean handler called");
+
+    free_all_callouts();
+    controlCleanUp();
+    clearAllRoutes();
+    clearQuerierGroups();
+    disableMRouter();
     eventLog("exit", 0, NULL, 0, NULL);
     eventLogClose();
 }
 
-/**
-*   Main daemon loop.
-*/
 void igmpProxyRun(void) {
     struct Config *config = getCommonConfig();
     int     recvlen;
@@ -386,23 +454,23 @@ void igmpProxyRun(void) {
     struct  timespec tv;
     msec_t  now, nextRoute = 0;
 
-    // First thing we send a membership query in downstream VIF's...
     sendGeneralMembershipQuery();
 
     for (;;) {
-
         if (sighandled & GOT_SIGINT) {
             sighandled &= ~GOT_SIGINT;
-            my_log(LOG_NOTICE, 0, "Got a interrupt signal. Exiting.");
+            my_log(LOG_NOTICE, 0, "Got an interrupt signal. Exiting.");
             break;
         }
+        if (sighandled & GOT_SIGHUP) {
+            sighandled &= ~GOT_SIGHUP;
+            my_log(LOG_NOTICE, 0, "Got SIGHUP: reloading configuration in-place.");
+            reloadDaemonConfig();
+        }
 
-        /* aimwang: call rebuildIfVc */
         if (config->rescanVif)
             rebuildIfVc();
 
-        // Wait until the next callout or group timer, at most 1 s when
-        // rescanning interfaces, otherwise 3 s (keeps signal latency low).
         now = now_ms();
         waitMs = timer_nextTimer(now);
         if (nextRoute) {
@@ -415,8 +483,8 @@ void igmpProxyRun(void) {
         tv.tv_sec = waitMs / 1000;
         tv.tv_nsec = (waitMs % 1000) * 1000000L;
 
-        FD_ZERO( &ReadFDS );
-        FD_SET( MRouterFD, &ReadFDS );
+        FD_ZERO(&ReadFDS);
+        FD_SET(MRouterFD, &ReadFDS);
         MaxFD = MRouterFD;
         ctl = controlFd();
         if (ctl >= 0) {
@@ -425,19 +493,21 @@ void igmpProxyRun(void) {
                 MaxFD = ctl;
         }
 
-        Rt = pselect( MaxFD +1, &ReadFDS, NULL, NULL, &tv, NULL );
+        Rt = pselect(MaxFD + 1, &ReadFDS, NULL, NULL, &tv, &origSigMask);
 
-        if( Rt < 0 ) {
+        if (Rt < 0) {
             if (errno != EINTR)
-                my_log( LOG_WARNING, errno, "select() failure" );
+                my_log(LOG_WARNING, errno, "pselect() failure");
             continue;
         }
-        if( Rt > 0 ) {
-            if( FD_ISSET( MRouterFD, &ReadFDS ) ) {
+        if (Rt > 0) {
+            if (FD_ISSET(MRouterFD, &ReadFDS)) {
+                dummy = 0;
                 recvlen = recvfrom(MRouterFD, recv_buf, RECV_BUF_SIZE,
                                    0, NULL, &dummy);
                 if (recvlen < 0) {
-                    if (errno != EINTR) my_log(LOG_ERR, errno, "recvfrom");
+                    if (errno != EINTR)
+                        my_log(LOG_ERR, errno, "recvfrom");
                 } else {
                     acceptIgmp(recvlen);
                 }
@@ -446,40 +516,25 @@ void igmpProxyRun(void) {
                 controlAccept();
         }
 
-        // Handle all timers that are due.
         now = now_ms();
-        callout_run(now);
-        nextRoute = routeTableTick(now);
         {
             msec_t q = querierTick(now);
+            callout_run(now);
+            nextRoute = routeTableTick(now);
             if (q && (!nextRoute || q < nextRoute))
                 nextRoute = q;
         }
     }
 }
 
-/*
- * Signal handler.  Take note of the fact that the signal arrived
- * so that the main loop can take care of it.
- */
 static void signalHandler(int sig) {
     switch (sig) {
     case SIGINT:
     case SIGTERM:
         sighandled |= GOT_SIGINT;
         break;
-        /* XXX: Not in use.
-        case SIGHUP:
-            sighandled |= GOT_SIGHUP;
-            break;
-
-        case SIGUSR1:
-            sighandled |= GOT_SIGUSR1;
-            break;
-
-        case SIGUSR2:
-            sighandled |= GOT_SIGUSR2;
-            break;
-        */
+    case SIGHUP:
+        sighandled |= GOT_SIGHUP;
+        break;
     }
 }

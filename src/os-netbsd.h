@@ -1,3 +1,4 @@
+#define _NETBSD_SOURCE 1
 #include <netinet/in_systm.h>
 #include <netinet/ip_mroute.h>
 #include <netinet/ip.h>
@@ -11,9 +12,9 @@
 
 #define INADDR_ALLIGMPV3_GROUP ((in_addr_t) 0xe0000016)
 
-static inline unsigned short ip_data_len(const struct ip *ip)
+static inline int ip_data_len(const struct ip *ip)
 {
-    return ip->ip_len;
+    return (int)ip->ip_len;
 }
 
 static inline void ip_set_len(struct ip *ip, unsigned short len)

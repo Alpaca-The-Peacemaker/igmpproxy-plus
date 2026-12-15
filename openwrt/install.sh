@@ -6,18 +6,12 @@
 #   sh install.sh uninstall   go back to the stock igmpproxy package
 #   sh install.sh backup      only save a backup
 #   sh install.sh status      show what is installed and the saved backup
-#
-# Every install saves a backup to /etc/igmpproxy-plus-backup first: your
-# /etc/config/igmpproxy and which igmpproxy version was installed. If the new
-# version fails to install or does not start, the installer rolls back on
-# its own. Packages: https://github.com/Alpaca-The-Peacemaker/igmpproxy-plus/releases
 
 set -e
 
 REPO=Alpaca-The-Peacemaker/igmpproxy-plus
 RELEASES=https://github.com/$REPO/releases
 URL=${IGMPPROXY_PLUS_URL:-$RELEASES/latest/download}
-TMP=/tmp/igmpproxy-plus
 BACKUP=/etc/igmpproxy-plus-backup
 ACTION=${1:-install}
 
@@ -28,7 +22,10 @@ die() { echo "igmpproxy-plus: error: $*" >&2; exit 1; }
 [ -f /etc/openwrt_release ] || die "this does not look like OpenWrt"
 . /etc/openwrt_release
 
-SERIES=$(echo "$DISTRIB_RELEASE" | cut -d. -f1,2)
+TMP=$(mktemp -d /tmp/igmpproxy-plus.XXXXXX)
+trap 'rm -rf "$TMP"' EXIT INT TERM
+
+SERIES=$(echo "${DISTRIB_RELEASE%%-*}" | cut -d. -f1,2)
 ARCH=$DISTRIB_ARCH
 if command -v apk >/dev/null 2>&1; then
 	PM=apk
@@ -46,7 +43,7 @@ pkg_version() {
 		apk list -I "$1" 2>/dev/null | sed -n "s/^$1-\([0-9][^ ]*\) .*/\1/p" | head -n1
 	else
 		opkg status "$1" 2>/dev/null | grep -q '^Status:.* installed' || return 0
-		opkg status "$1" | sed -n 's/^Version: //p'
+		opkg status "$1" | sed -n 's/^Version: //p' | head -n1
 	fi
 }
 
@@ -72,9 +69,16 @@ pkg_add_stock() {
 	fi
 }
 
+pkg_add_stock_luci() {
+	if [ "$PM" = apk ]; then
+		apk add luci-app-igmpproxy >/dev/null 2>&1 || true
+	else
+		opkg install luci-app-igmpproxy >/dev/null 2>&1 || true
+	fi
+}
+
 running() { /etc/init.d/igmpproxy running >/dev/null 2>&1; }
 
-# enable at boot and (re)start; fails if either step fails
 activate() {
 	ok=0
 	/etc/init.d/igmpproxy enable || { say "enabling the service failed"; ok=1; }
@@ -82,7 +86,6 @@ activate() {
 	return $ok
 }
 
-# wait up to 10 s for the service to run
 wait_running() {
 	i=0
 	until running; do
@@ -93,17 +96,13 @@ wait_running() {
 }
 
 was_running() { [ "$(cat "$BACKUP/was_running" 2>/dev/null)" = 1 ]; }
+had_stock_luci() { [ "$(cat "$BACKUP/had_stock_luci" 2>/dev/null)" = 1 ]; }
 
-# roll back after a failed install; always exits non-zero
 rollback_and_exit() {
 	do_rollback || true
 	exit 1
 }
 
-# download <base-url> <file>
-# curl first when it is installed: OpenWrt's own wget (uclient-fetch) stalls
-# on some HTTPS servers right after the handshake, github.com among them
-# since November 2026 (the data arrives, wget never reads it).
 fetch() {
 	mkdir -p "$TMP"
 	if command -v curl >/dev/null 2>&1 &&
@@ -115,20 +114,15 @@ fetch() {
 	return 1
 }
 
-# sha256 of a file (busybox sha256sum on OpenWrt)
 sum_of() { sha256sum "$1" | cut -d' ' -f1; }
 
-# verify <base-url> <file>... : compare the downloads with the release's
-# SHA256SUMS. Returns 1 on a mismatch, 2 when the release has no SHA256SUMS.
-# This catches corrupted or altered downloads; it cannot help if the
-# release itself was replaced, since SHA256SUMS comes from the same place.
 verify() {
 	base=$1
 	shift
 	rm -f "$TMP/SHA256SUMS"
 	fetch "$base" SHA256SUMS || return 2
 	for f in "$@"; do
-		want=$(awk -v f="$f" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUMS")
+		want=$(awk -v f="$f" '{ sub(/\r$/, ""); if ($2 == f || $2 == "*" f) { print $1; exit } }' "$TMP/SHA256SUMS")
 		got=$(sum_of "$TMP/$f")
 		if [ -z "$want" ] || [ "$want" != "$got" ]; then
 			say "checksum mismatch for $f (expected ${want:-no entry}, got $got)"
@@ -138,7 +132,6 @@ verify() {
 	say "checksums verified"
 }
 
-# a package download failed: missing package, or no download at all?
 download_failed() {
 	if fetch "$URL" SHA256SUMS; then
 		die "no prebuilt package $1 for $ARCH on OpenWrt $SERIES. Build it with the SDK, see the README."
@@ -153,6 +146,7 @@ download_failed() {
 
 save_backup() {
 	mkdir -p "$BACKUP"
+	chmod 700 "$BACKUP" 2>/dev/null || true
 	if [ -f /etc/config/igmpproxy ]; then
 		cp /etc/config/igmpproxy "$BACKUP/igmpproxy.config"
 	else
@@ -167,10 +161,11 @@ save_backup() {
 	else
 		echo "none" > "$BACKUP/previous"
 	fi
+	if installed luci-app-igmpproxy; then echo 1 > "$BACKUP/had_stock_luci"; else echo 0 > "$BACKUP/had_stock_luci"; fi
 	if running; then echo 1 > "$BACKUP/was_running"; else echo 0 > "$BACKUP/was_running"; fi
 	date > "$BACKUP/date"
-	# Keep this script around so rollback works after /tmp is cleared.
-	if [ -f "$0" ] && [ "$0" != /usr/sbin/igmpproxy-plus-install ]; then
+	# Only persist $0 if it is actually this installer script (not /bin/sh when piped)
+	if [ -f "$0" ] && [ "$0" != /usr/sbin/igmpproxy-plus-install ] && grep -q 'Alpaca-The-Peacemaker/igmpproxy-plus' "$0" 2>/dev/null; then
 		cp "$0" /usr/sbin/igmpproxy-plus-install && chmod 755 /usr/sbin/igmpproxy-plus-install
 	fi
 	say "backup saved to $BACKUP (previous: $(cat "$BACKUP/previous"))"
@@ -183,6 +178,11 @@ restore_config() {
 	fi
 }
 
+reload_luci_caches() {
+	rm -f /tmp/luci-indexcache* /tmp/luci-modulecache/* 2>/dev/null || true
+	[ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload >/dev/null 2>&1 || true
+}
+
 # --- rollback ---------------------------------------------------------------
 
 do_rollback() {
@@ -190,6 +190,7 @@ do_rollback() {
 	set -- $(cat "$BACKUP/previous")
 	kind=$1
 	ver=${2:-}
+	INCOMPLETE=0
 	say "rolling back to: $kind $ver (backup from $(cat "$BACKUP/date" 2>/dev/null))"
 
 	case "$kind" in
@@ -199,10 +200,12 @@ do_rollback() {
 		if ! pkg_add_stock; then
 			say "could not reinstall stock igmpproxy (no internet?). Try: $([ "$PM" = apk ] && echo "apk add" || echo "opkg install") igmpproxy"
 			INCOMPLETE=1
+		elif had_stock_luci; then
+			pkg_add_stock_luci
 		fi
 		;;
 	plus)
-		tag=v${ver%-*}         # 1.2.1-r1 (apk) or 1.2.1-1 (opkg) -> v1.2.1
+		tag=v${ver%-*}
 		pkg=igmpproxy-plus-$SERIES-$ARCH.$EXT
 		luci=luci-app-igmpproxy-plus-$SERIES.$EXT
 		if fetch "$RELEASES/download/$tag" "$pkg" && fetch "$RELEASES/download/$tag" "$luci"; then
@@ -211,8 +214,18 @@ do_rollback() {
 			if [ "$vrc" = 1 ]; then
 				say "release $tag failed the checksum check: the installed version stays, only the config is restored"
 				INCOMPLETE=1
+			elif [ "$vrc" = 2 ]; then
+				case "$tag" in
+				v1.[012].*)
+					say "release $tag has no SHA256SUMS (pre-1.3 release): installing without a checksum check"
+					pkg_add_files "$TMP/$pkg" "$TMP/$luci" || INCOMPLETE=1
+					;;
+				*)
+					say "could not download SHA256SUMS for release $tag: refusing unverified rollback"
+					INCOMPLETE=1
+					;;
+				esac
 			else
-				[ "$vrc" = 2 ] && say "release $tag has no SHA256SUMS (older release): installing without a checksum check"
 				pkg_add_files "$TMP/$pkg" "$TMP/$luci" || INCOMPLETE=1
 			fi
 		else
@@ -232,13 +245,12 @@ do_rollback() {
 
 	restore_config
 	rm -f /etc/config/igmpproxy.apk-new /etc/config/igmpproxy-opkg
-	rm -rf "$TMP"
+	reload_luci_caches
 
-	# Check that what the backup describes is really back.
 	case "$kind" in
 	plus)
 		now=$(pkg_version igmpproxy-plus)
-		if [ "${now%-*}" != "${ver%-*}" ]; then   # ignore -r1 / -1 package release
+		if [ "${now%-*}" != "${ver%-*}" ]; then
 			say "expected igmpproxy-plus $ver, installed: ${now:-nothing}"
 			INCOMPLETE=1
 		fi
@@ -259,7 +271,7 @@ do_rollback() {
 		fi
 	fi
 
-	if [ "${INCOMPLETE:-0}" = 1 ]; then
+	if [ "$INCOMPLETE" = 1 ]; then
 		say "rollback INCOMPLETE, see the messages above. Your config backup is in $BACKUP"
 		return 1
 	fi
@@ -285,12 +297,24 @@ do_install() {
 	vrc=0
 	verify "$URL" "$PKG" "$LUCI" || vrc=$?
 	case "$vrc" in
-		1) rm -rf "$TMP"; die "the downloaded packages do not match the release checksums (corrupted or altered download). Nothing was changed." ;;
+		1) die "the downloaded packages do not match the release checksums (corrupted or altered download). Nothing was changed." ;;
 		2) die "could not download SHA256SUMS to check the packages. Nothing was changed." ;;
 	esac
 
+	prev_plus=$(pkg_version igmpproxy-plus)
+	save_backup_now=1
+	if [ -f "$BACKUP/previous" ] && [ -n "$prev_plus" ]; then
+		# Keep existing rollback target if re-installing the exact same version
+		want_keep="$BACKUP/keep_if_same"
+		cp "$BACKUP/previous" "$want_keep"
+	fi
 	save_backup
 
+	# Remove stock luci-app-igmpproxy first so reverse dependency does not block removing igmpproxy
+	if installed luci-app-igmpproxy; then
+		say "removing the stock luci-app-igmpproxy package"
+		pkg_del luci-app-igmpproxy
+	fi
 	if installed igmpproxy; then
 		say "removing the stock igmpproxy package"
 		pkg_del igmpproxy
@@ -299,11 +323,17 @@ do_install() {
 	say "installing"
 	if ! pkg_add_files "$TMP/$PKG" "$TMP/$LUCI" || ! installed igmpproxy-plus; then
 		say "installation failed, rolling back"
+		rm -f "$BACKUP/keep_if_same"
 		rollback_and_exit
 	fi
 
-	# Removing the stock package can drop an unmodified config file, and an
-	# upgrade leaves the package default next to yours as .apk-new / -opkg.
+	new_plus=$(pkg_version igmpproxy-plus)
+	if [ -f "$BACKUP/keep_if_same" ] && [ "$new_plus" = "$prev_plus" ]; then
+		mv "$BACKUP/keep_if_same" "$BACKUP/previous"
+	else
+		rm -f "$BACKUP/keep_if_same"
+	fi
+
 	if [ -f "$BACKUP/igmpproxy.config" ] && ! cmp -s "$BACKUP/igmpproxy.config" /etc/config/igmpproxy; then
 		cp "$BACKUP/igmpproxy.config" /etc/config/igmpproxy
 		say "kept your /etc/config/igmpproxy"
@@ -312,9 +342,8 @@ do_install() {
 
 	act=0
 	activate || act=1
-	rm -f /tmp/luci-indexcache* 2>/dev/null || true
+	reload_luci_caches
 
-	# Automatic rollback if it was running before and does not come up now.
 	if was_running; then
 		if [ "$act" = 1 ] || ! wait_running; then
 			say "the proxy did not start, rolling back. Log: logread -e igmpproxy"
@@ -323,7 +352,6 @@ do_install() {
 	elif [ "$act" = 1 ]; then
 		say "warning: the service could not be enabled or started. Log: logread -e igmpproxy"
 	fi
-	rm -rf "$TMP"
 
 	say "installed $(pkg_version igmpproxy-plus)"
 	if running; then
@@ -336,13 +364,17 @@ do_install() {
 
 do_uninstall() {
 	installed igmpproxy-plus || die "igmpproxy-plus is not installed"
+	want_luci=0
+	had_stock_luci && want_luci=1
 	save_backup
 	say "removing igmpproxy-plus"
 	installed luci-app-igmpproxy-plus && pkg_del luci-app-igmpproxy-plus
 	pkg_del igmpproxy-plus
 	say "installing the stock igmpproxy package"
 	pkg_add_stock || die "could not install stock igmpproxy (no internet?). Undo with: igmpproxy-plus-install rollback"
+	[ "$want_luci" = 1 ] && pkg_add_stock_luci
 	restore_config
+	reload_luci_caches
 	if ! activate || { was_running && ! wait_running; }; then
 		say "stock igmpproxy is installed but not running. Log: logread -e igmpproxy. Undo with: igmpproxy-plus-install rollback"
 		exit 1

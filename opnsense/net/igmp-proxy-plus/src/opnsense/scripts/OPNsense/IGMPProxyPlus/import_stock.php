@@ -78,7 +78,15 @@ foreach ($cfg->igmpproxy->igmpentry as $entry) {
         if ($net === '') {
             continue;
         }
-        $nets[] = strpos($net, '/') === false ? $net . '/32' : $net;
+        $cidr = strpos($net, '/') === false ? $net . '/32' : $net;
+        list($ip, $bits) = explode('/', $cidr, 2);
+        $ipLong = ip2long($ip);
+        if ($ipLong !== false && ctype_digit($bits) && (int)$bits >= 0 && (int)$bits <= 32) {
+            $b = (int)$bits;
+            $mask = $b === 0 ? 0 : ((-1 << (32 - $b)) & 0xFFFFFFFF);
+            $cidr = long2ip($ipLong & $mask) . '/' . $b;
+        }
+        $nets[] = $cidr;
     }
     if (!empty($nets)) {
         $node->altnet = implode(',', $nets);

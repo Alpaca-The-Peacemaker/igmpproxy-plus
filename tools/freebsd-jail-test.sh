@@ -22,6 +22,9 @@ fail() { echo "FAIL: $*"; FAIL=1; }
 
 cleanup() {
 	[ -f "$T/proxy.pid" ] && kill "$(cat "$T/proxy.pid")" 2>/dev/null
+	[ -f "$T/send.pid" ] && kill "$(cat "$T/send.pid")" 2>/dev/null
+	jexec fbtrx pkill -f "$T/recv.py" 2>/dev/null
+	jexec fbtsrc pkill -f "$T/send.py" 2>/dev/null
 	jail -r fbtsrc 2>/dev/null
 	jail -r fbtrx 2>/dev/null
 	sleep 1
@@ -99,9 +102,11 @@ count() { cat "$T/count" 2>/dev/null || echo 0; }
 echo $! > "$T/proxy.pid"
 sleep 1
 
+jexec fbtrx sysctl -q net.inet.igmp.default_version=3 >/dev/null 2>&1 || true
 jexec fbtrx python3 "$T/recv.py" "$T/count" &
 sleep 1.5
 jexec fbtsrc python3 "$T/send.py" &
+echo $! > "$T/send.pid"
 sleep 3
 
 C1=$(count)
@@ -111,14 +116,16 @@ echo "received after join: $C1 packets"
 ST=$("$BIN" -S "$SOCK")
 echo "$ST" | grep -q "\"group\":\"$GROUP\",\"upstream\":\"joined\"" || fail "group not joined upstream: $ST"
 DELAY=$(echo "$ST" | sed -n 's/.*"start_delay_ms":\([0-9-]*\).*/\1/p')
-if [ -n "$DELAY" ]; then
+if [ -z "$DELAY" ]; then
+	fail "start_delay_ms missing in status JSON"
+else
 	echo "start delay: $DELAY ms"
 	{ [ "$DELAY" -ge 1000 ] && [ "$DELAY" -le 3500 ]; } || fail "start delay $DELAY ms, expected about 1500"
 fi
 echo "$ST" | grep -q '"bytes":[1-9]' || fail "no byte counters for the stream"
 
-# leave: the only host, IGMPv3, fast leave auto -> the stream stops at once
-pkill -USR1 -f "$T/recv.py"
+# leave: signal inside fbtrx jail only (not the host jexec wrapper)
+jexec fbtrx pkill -USR1 -f "$T/recv.py"
 sleep 1.5
 C2=$(count)
 sleep 2

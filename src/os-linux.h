@@ -11,9 +11,11 @@
 
 #define INADDR_ALLIGMPV3_GROUP ((in_addr_t) 0xe0000016)
 
-static inline unsigned short ip_data_len(const struct ip *ip)
+static inline int ip_data_len(const struct ip *ip)
 {
-    return ntohs(ip->ip_len) - (ip->ip_hl << 2);
+    int tot = ntohs(ip->ip_len);
+    int hdr = ip->ip_hl << 2;
+    return tot >= hdr ? tot - hdr : -1;
 }
 
 static inline void ip_set_len(struct ip *ip, unsigned short len)

@@ -33,14 +33,17 @@ static long evSize = 0;
 static void evOpen(void) {
     struct Config *conf = getCommonConfig();
     struct stat st;
+    int fd;
 
-    evFile = fopen(conf->eventLog, "a");
-    if (evFile == NULL) {
+    fd = open(conf->eventLog, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0 || (evFile = fdopen(fd, "a")) == NULL) {
+        if (fd >= 0)
+            close(fd);
         my_log(LOG_WARNING, errno, "event log %s", conf->eventLog);
         return;
     }
-    fcntl(fileno(evFile), F_SETFD, FD_CLOEXEC);
-    evSize = fstat(fileno(evFile), &st) == 0 ? (long)st.st_size : 0;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    evSize = fstat(fd, &st) == 0 ? (long)st.st_size : 0;
 }
 
 void eventLogInit(void) {
@@ -52,6 +55,21 @@ void eventLogInit(void) {
     if (evFile)
         my_log(LOG_INFO, 0, "Event log: %s (%u KiB, rotated once)",
                conf->eventLog, conf->eventLogSize / 1024);
+}
+
+void eventLogReload(const char *oldPath) {
+    struct Config *conf = getCommonConfig();
+
+    if (oldPath && !strcmp(oldPath, conf->eventLog)) {
+        if (!conf->eventLog[0])
+            eventLogClose();
+        else if (!evFile && !conf->chroot[0])
+            evOpen();
+        return;
+    }
+    eventLogClose();
+    if (conf->eventLog[0] && !conf->chroot[0])
+        eventLogInit();
 }
 
 void eventLogClose(void) {
@@ -83,6 +101,35 @@ static const char *ip(uint32_t a, char *buf) {
     return inet_ntop(AF_INET, &in, buf, INET_ADDRSTRLEN) ? buf : "?";
 }
 
+static void evJsonPut(FILE *f, const char *s, int *count) {
+    for (; s && *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"' || c == '\\') {
+            if (fputc('\\', f) != EOF) (*count)++;
+            if (fputc(c, f) != EOF) (*count)++;
+        } else if (c >= 0x20) {
+            if (fputc(c, f) != EOF) (*count)++;
+        }
+    }
+}
+
+char *jsonEscapeBuf(char *dst, size_t dstsz, const char *src) {
+    size_t j = 0;
+    if (!dstsz)
+        return dst;
+    for (; src && *src && j + 2 < dstsz; src++) {
+        unsigned char c = (unsigned char)*src;
+        if (c == '"' || c == '\\') {
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        } else if (c >= 0x20) {
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+    return dst;
+}
+
 /**
 *   Writes one event. group/host 0 and ifp NULL leave those keys out.
 *   'extra' is a printf format for further "key":value pairs (trusted,
@@ -103,11 +150,16 @@ void eventLog(const char *type, uint32_t group, const struct IfDesc *ifp,
     gmtime_r(&tv.tv_sec, &tm);
     strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", &tm);
 
-    n = fprintf(evFile, "{\"ts\":\"%s.%03ldZ\",\"ev\":\"%s\"", ts, (long)(tv.tv_usec / 1000), type);
+    n = fprintf(evFile, "{\"ts\":\"%s.%03ldZ\",\"ev\":\"", ts, (long)(tv.tv_usec / 1000));
+    evJsonPut(evFile, type, &n);
+    n += fprintf(evFile, "\"");
     if (group)
         n += fprintf(evFile, ",\"group\":\"%s\"", ip(group, b));
-    if (ifp)
-        n += fprintf(evFile, ",\"if\":\"%s\"", ifp->Name);
+    if (ifp) {
+        n += fprintf(evFile, ",\"if\":\"");
+        evJsonPut(evFile, ifp->Name, &n);
+        n += fprintf(evFile, "\"");
+    }
     if (host)
         n += fprintf(evFile, ",\"host\":\"%s\"", ip(host, b));
     if (extra) {

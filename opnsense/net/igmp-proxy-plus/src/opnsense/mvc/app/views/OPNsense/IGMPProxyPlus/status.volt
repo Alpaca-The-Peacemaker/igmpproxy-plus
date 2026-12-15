@@ -27,7 +27,12 @@
 <script>
     $(document).ready(function () {
         function esc(s) {
-            return $('<div/>').text(s == null ? '' : String(s)).html();
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;');
         }
 
         function ms(v) {
@@ -42,30 +47,52 @@
             return (h ? h + 'h ' : '') + (h || m ? m + 'm ' : '') + s + 's';
         }
 
-        // bit rate per stream from two samples of the kernel byte counters
+        // Bit rate per stream keyed on daemon uptime_ms (no HTTP jitter, no stale departed groups)
         let last = {};
-        function rate(g) {
-            const now = Date.now(), p = last[g.group];
-            let out = '-';
-            if (g.bytes != null) {
+        function computeRates(st) {
+            const now = (typeof st.uptime_ms === 'number') ? st.uptime_ms : Date.now();
+            const out = {}, next = {};
+            (st.groups || []).forEach(function (g) {
+                if (g.bytes == null) {
+                    return;
+                }
+                next[g.group] = {bytes: g.bytes, t: now};
+                const p = last[g.group];
                 if (p && g.bytes >= p.bytes && now > p.t) {
                     const bps = (g.bytes - p.bytes) * 8000 / (now - p.t);
-                    out = bps < 1e6 ? Math.round(bps / 1e3) + ' kbit/s' : (bps / 1e6).toFixed(1) + ' Mbit/s';
+                    out[g.group] = bps < 1e6 ? Math.round(bps / 1e3) + ' kbit/s' : (bps / 1e6).toFixed(1) + ' Mbit/s';
                 }
-                last[g.group] = {bytes: g.bytes, t: now};
-            }
+            });
+            last = next;
             return out;
         }
 
         function render(st) {
             if (st.error) {
-                $('#status-error').text(st.error + (st.log && st.log.length ? ' ' + st.log.join(' | ') : '')).show();
+                $('#status-error').text(st.error + (st.log && st.log.length ? ' (' + st.log.join(' | ') + ')' : '')).show();
                 $('#status-body').hide();
                 return;
             }
             $('#status-error').hide();
             $('#status-body').show();
 
+            const alerts = [];
+            if (st.upstream_join_failures > 0) {
+                alerts.push('{{ lang._('Upstream joins refused by the kernel:') }} ' + Number(st.upstream_join_failures));
+            }
+            if (st.group_limit_refused > 0) {
+                alerts.push('{{ lang._('Reports refused by group limit:') }} ' + Number(st.group_limit_refused));
+            }
+            if (st.device_limit_refused > 0) {
+                alerts.push('{{ lang._('Reports refused by per-device limit:') }} ' + Number(st.device_limit_refused));
+            }
+            if (alerts.length) {
+                $('#status-alerts').text(alerts.join(' · ')).show();
+            } else {
+                $('#status-alerts').hide();
+            }
+
+            const rates = computeRates(st);
             const c = st.config;
             $('#cfg-fastleave').text(c.fastleave);
             $('#cfg-lmq').text(c.last_member_query_count + ' x ' + c.last_member_query_interval_ms + ' ms');
@@ -74,25 +101,41 @@
             $('#cfg-rob').text(c.robustness);
             $('#cfg-uptime').text(ms(st.uptime_ms));
 
-            let rows = '';
-            st.interfaces.forEach(function (i) {
+            let rows = '', qRows = '';
+            (st.interfaces || []).forEach(function (i) {
                 const ds = i.state === 'downstream' || i.state === 'querier';
                 rows += '<tr><td>' + esc(i.name) + '</td><td>' + esc(i.address) + '</td><td>' + esc(i.state) + '</td><td>' +
                     (ds ? esc(i.fastleave) : '-') + '</td><td>' +
-                    (ds ? i.last_member_query_count + ' x ' + i.last_member_query_interval_ms + ' ms' : '-') + '</td><td>' +
+                    (ds ? Number(i.last_member_query_count) + ' x ' + Number(i.last_member_query_interval_ms) + ' ms' : '-') + '</td><td>' +
                     (ds ? ms(i.group_membership_interval_ms) : '-') + '</td><td>' +
                     (i.querier ? (i.querier === 'self' ? '{{ lang._('this firewall') }}' : esc(i.querier)) : '-') + '</td></tr>';
+
+                if (i.state === 'querier' && i.groups && i.groups.length) {
+                    i.groups.forEach(function (qg) {
+                        qRows += '<tr><td>' + esc(i.name) + '</td><td><b>' + esc(qg.group) + '</b></td><td>' +
+                            esc(qg.last_reporter) + '</td><td>' +
+                            (qg.checking ? '{{ lang._('checking after leave') }}' : '{{ lang._('expires in') }} ' + ms(qg.expires_in_ms)) +
+                            '</td></tr>';
+                    });
+                }
             });
             $('#tbl-interfaces tbody').html(rows || '<tr><td colspan="7"><em>{{ lang._('No interfaces') }}</em></td></tr>');
 
+            if (qRows) {
+                $('#tbl-querier tbody').html(qRows);
+                $('#querier-section').show();
+            } else {
+                $('#querier-section').hide();
+            }
+
             rows = '';
-            st.groups.forEach(function (g) {
+            (st.groups || []).forEach(function (g) {
                 let members = '';
-                g.members.forEach(function (m) {
+                (g.members || []).forEach(function (m) {
                     let state = m.forwarding
-                        ? (m.last_member_queries_left > 0 ? '{{ lang._('checking') }} (' + m.last_member_queries_left + ')' : '{{ lang._('forwarding') }}')
+                        ? (m.last_member_queries_left > 0 ? '{{ lang._('checking') }} (' + Number(m.last_member_queries_left) + ')' : '{{ lang._('forwarding') }}')
                         : '{{ lang._('stopped, querying') }}';
-                    let hosts = m.hosts.map(function (h) {
+                    let hosts = (m.hosts || []).map(function (h) {
                         return esc(h.address) + ' <small class="text-muted">(' + ms(h.expires_in_ms) + ')</small>';
                     }).join(', ');
                     if (m.hosts_untracked) {
@@ -108,16 +151,22 @@
                 if (g.stalled_ms >= 0) {
                     up += ' <span class="text-danger">{{ lang._('no data from the provider for') }} ' + ms(g.stalled_ms) + '</span>';
                 }
-                rows += '<tr><td><b>' + esc(g.group) + '</b></td><td>' + esc(g.sources.join(', ') || '-') + '</td><td>' + up +
+                rows += '<tr><td><b>' + esc(g.group) + '</b></td><td>' + esc((g.sources || []).join(', ') || '-') + '</td><td>' + up +
                     '</td><td>' + (members || '<em>{{ lang._('no listeners') }}</em>') + '</td><td>' +
-                    rate(g) + '</td><td>' + (g.start_delay_ms >= 0 ? ms(g.start_delay_ms) : '-') + '</td><td>' +
-                    g.reports + ' / ' + g.leaves + '</td><td>' + ms(g.age_ms) + '</td></tr>';
+                    (rates[g.group] || '-') + '</td><td>' + (g.start_delay_ms >= 0 ? ms(g.start_delay_ms) : '-') + '</td><td>' +
+                    Number(g.reports) + ' / ' + Number(g.leaves) + '</td><td>' + ms(g.age_ms) + '</td></tr>';
             });
             $('#tbl-groups tbody').html(rows || '<tr><td colspan="8"><em>{{ lang._('No active groups') }}</em></td></tr>');
         }
 
+        let busy = false;
         function refresh() {
+            if (busy) {
+                return;
+            }
+            busy = true;
             ajaxGet('/api/igmpproxyplus/service/groups', {}, function (data) {
+                busy = false;
                 render(data || {error: 'no data'});
             });
         }
@@ -138,6 +187,7 @@
 
 <div class="content-box">
     <div id="status-error" class="alert alert-warning" style="display:none; margin:10px;"></div>
+    <div id="status-alerts" class="alert alert-danger" style="display:none; margin:10px;"></div>
     <div id="status-body" style="padding: 10px;">
         <p>
             <button id="btn-refresh" class="btn btn-primary btn-xs">{{ lang._('Refresh groups') }}</button>
@@ -199,5 +249,20 @@
             </thead>
             <tbody></tbody>
         </table>
+
+        <div id="querier-section" style="display:none;">
+            <h3>{{ lang._('Querier-only memberships') }}</h3>
+            <table id="tbl-querier" class="table table-condensed table-striped">
+                <thead>
+                <tr>
+                    <th>{{ lang._('Interface') }}</th>
+                    <th>{{ lang._('Group') }}</th>
+                    <th>{{ lang._('Last reporter') }}</th>
+                    <th>{{ lang._('State') }}</th>
+                </tr>
+                </thead>
+                <tbody></tbody>
+            </table>
+        </div>
     </div>
 </div>

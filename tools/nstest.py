@@ -113,6 +113,10 @@ class Proc:
             os.killpg(self.p.pid, sig)
         except ProcessLookupError:
             pass
+        try:
+            self.f.close()
+        except Exception:
+            pass
 
     def signal(self, sig):
         self.p.send_signal(sig)
@@ -204,8 +208,9 @@ def run(binary, label, extra):
         if sock_supported:
             st = json.loads(ns("rtr", f"{binary} -S /var/run/igmpproxy.sock"))
             results["status_after_B"] = st
+        r2.kill(signal.SIGUSR1)
+        time.sleep(0.2)
         r1.kill(); r2.kill()
-        os.killpg(r2.p.pid, signal.SIGUSR1)
         time.sleep(8)
 
         if sock_supported:
@@ -239,8 +244,9 @@ def run(binary, label, extra):
                 "hosts_after_leave": after["hosts"],
                 "rx2_max_gap_s": round(max(gaps), 3) if gaps else None,
             }
+            r2.kill(signal.SIGUSR1)
+            time.sleep(0.2)
             r1.kill(); r2.kill()
-            os.killpg(r2.p.pid, signal.SIGUSR1)
             time.sleep(6)
 
             # --- scenario D: an IGMPv2-only host on an IGMPv3 interface.

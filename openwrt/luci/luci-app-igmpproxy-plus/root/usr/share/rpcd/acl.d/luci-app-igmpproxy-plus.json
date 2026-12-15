@@ -18,14 +18,22 @@
 			},
 			"ubus": {
 				"file": [
+					"read",
 					"exec"
 				],
 				"luci-rpc": [
 					"getDHCPLeases"
+				],
+				"network.interface": [
+					"dump"
+				],
+				"network.device": [
+					"status"
 				]
 			},
 			"uci": [
 				"igmpproxy",
+				"network",
 				"firewall"
 			]
 		},
@@ -43,6 +51,7 @@
 			},
 			"ubus": {
 				"file": [
+					"write",
 					"exec"
 				]
 			}

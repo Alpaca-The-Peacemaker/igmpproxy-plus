@@ -48,11 +48,16 @@ void controlInit(void) {
         return;
     }
     unlink(ctlPath);
-    if (bind(ctlFd, (struct sockaddr *)&sa, sizeof(sa)) < 0 || listen(ctlFd, 4) < 0) {
-        my_log(LOG_WARNING, errno, "bind status socket %s", ctlPath);
-        close(ctlFd);
-        ctlFd = -1;
-        return;
+    {
+        mode_t oldmask = umask(0077);
+        int brc = bind(ctlFd, (struct sockaddr *)&sa, sizeof(sa));
+        umask(oldmask);
+        if (brc < 0 || listen(ctlFd, 4) < 0) {
+            my_log(LOG_WARNING, errno, "bind status socket %s", ctlPath);
+            close(ctlFd);
+            ctlFd = -1;
+            return;
+        }
     }
     chmod(ctlPath, 0600);
     fcntl(ctlFd, F_SETFL, fcntl(ctlFd, F_GETFL) | O_NONBLOCK);
@@ -71,6 +76,7 @@ static void writeStr(int fd, const char *str) {
 }
 
 static void writeAll(int fd, const char *buf, size_t len) {
+    msec_t deadline = now_ms() + 1500;
     while (len > 0) {
 #ifdef MSG_NOSIGNAL
         ssize_t n = send(fd, buf, len, MSG_NOSIGNAL);
@@ -78,12 +84,16 @@ static void writeAll(int fd, const char *buf, size_t len) {
         ssize_t n = write(fd, buf, len);
 #endif
         if (n < 0) {
-            if (errno == EINTR)
+            if (errno == EINTR && now_ms() < deadline)
                 continue;
             return;
         }
+        if (n == 0)
+            return;
         buf += n;
         len -= (size_t)n;
+        if (len > 0 && now_ms() >= deadline)
+            return;
     }
 }
 
@@ -124,6 +134,11 @@ void controlAccept(void) {
     } else if (!strcmp(cmd, "query")) {
         sendGeneralQueriesNow("requested");
         writeStr(fd, "{\"ok\":true,\"sent\":\"general query\"}\n");
+    } else if (!strcmp(cmd, "reload")) {
+        if (reloadDaemonConfig())
+            writeStr(fd, "{\"ok\":true,\"reloaded\":true}\n");
+        else
+            writeStr(fd, "{\"error\":\"configuration reload failed; active settings kept\"}\n");
     } else if (!cmd[0] || !strcmp(cmd, "status")) {
         f = open_memstream(&buf, &len);
         if (f) {
@@ -165,19 +180,30 @@ int controlClient(const char *path, const char *cmd) {
     strcpy(sa.sun_path, path);
 
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0 || connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+    if (fd < 0) {
+        fprintf(stderr, "igmpproxy: cannot create socket: %s\n", strerror(errno));
+        return 1;
+    }
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
         fprintf(stderr, "igmpproxy: cannot connect to %s: %s\n", path, strerror(errno));
+        close(fd);
         return 1;
     }
     writeAll(fd, cmd, strlen(cmd));
     writeAll(fd, "\n", 1);
     shutdown(fd, SHUT_WR);
     {
-        bool first = true, err = false;
+        char head[16];
+        size_t hlen = 0;
+        bool err = false;
         while ((n = read(fd, buf, sizeof(buf))) > 0) {
-            if (first && n > 9 && !strncmp(buf, "{\"error\":", 9))
-                err = true;
-            first = false;
+            if (hlen < sizeof(head)) {
+                size_t take = (size_t)n < sizeof(head) - hlen ? (size_t)n : sizeof(head) - hlen;
+                memcpy(head + hlen, buf, take);
+                hlen += take;
+                if (hlen >= 9 && !strncmp(head, "{\"error\":", 9))
+                    err = true;
+            }
             fwrite(buf, 1, (size_t)n, stdout);
         }
         close(fd);

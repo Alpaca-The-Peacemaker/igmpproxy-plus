@@ -9,13 +9,31 @@
  */
 
 var CHANNELS = '/etc/igmpproxy-channels.m3u';
-var MCAST = /\b(2(?:2[4-9]|3\d)\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/;
+var OCTET = '(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)';
+var MCAST = new RegExp('\\b(2(?:2[4-9]|3\\d)\\.' + OCTET + '\\.' + OCTET + '\\.' + OCTET + ')\\b');
 
 var callLeases = rpc.declare({
 	object: 'luci-rpc',
 	method: 'getDHCPLeases',
 	expect: { '': {} }
 });
+
+/*
+ * Extracts the channel title after the #EXTINF header comma, ignoring commas
+ * inside quoted attribute values (e.g. tvg-name="News, HD") while keeping
+ * commas inside the channel title itself (e.g. "#EXTINF:-1,News, Live HD").
+ */
+function extinfTitle(line) {
+	var inQuotes = false;
+	for (var i = 0; i < line.length; i++) {
+		var c = line.charAt(i);
+		if (c === '"')
+			inQuotes = !inQuotes;
+		else if (c === ',' && !inQuotes)
+			return line.slice(i + 1).trim();
+	}
+	return '';
+}
 
 /*
  * Channel list: M3U (#EXTINF title followed by a rtp://, udp:// or udpxy
@@ -29,8 +47,8 @@ function parseChannels(text) {
 		if (!line)
 			return;
 		if (/^#EXTINF/i.test(line)) {
-			var comma = line.lastIndexOf(','), tvg = line.match(/tvg-name="([^"]+)"/i);
-			pending = (comma >= 0 ? line.slice(comma + 1).trim() : '') || (tvg ? tvg[1] : null);
+			var title = extinfTitle(line), tvg = line.match(/tvg-name="([^"]+)"/i);
+			pending = title || (tvg ? tvg[1].trim() : null);
 			return;
 		}
 		if (line.charAt(0) == '#')
@@ -41,9 +59,11 @@ function parseChannels(text) {
 			return;
 		}
 		var name = pending;
-		if (!name)
-			name = line.replace(/[^\s,;|]*\b2(?:2[4-9]|3\d)\.\d{1,3}\.\d{1,3}\.\d{1,3}[^\s,;|]*/, '')
+		if (!name) {
+			var tokRe = new RegExp('[^\\s,;|]*\\b' + ip[1].replace(/\./g, '\\.') + '[^\\s,;|]*');
+			name = line.replace(tokRe, '')
 				.replace(/^[\s,;:|\t-]+|[\s,;:|\t-]+$/g, '').trim();
+		}
 		if (name)
 			map[ip[1]] = name;
 		pending = null;
@@ -104,11 +124,11 @@ return baseclass.extend({
 			pad(d.getHours()), pad(d.getMinutes()), pad(d.getSeconds()));
 	},
 
-	/* "RTP 1" with the address as tooltip, or the address */
+	/* "RTP 1" with the address as tooltip, or the address (array-wrapped for XSS-safe text nodes) */
 	channel: function(ip, channels) {
 		var n = channels && channels[ip];
-		return n ? E('span', { 'title': ip }, [ E('strong', {}, n), ' ', E('small', { 'style': 'opacity:.6' }, ip) ])
-		         : E('code', {}, ip);
+		return n ? E('span', { 'title': ip }, [ E('strong', {}, [ n ]), ' ', E('small', { 'style': 'opacity:.6' }, [ ip ]) ])
+		         : E('code', {}, [ ip ]);
 	},
 
 	channelText: function(ip, channels) {
@@ -129,11 +149,6 @@ return baseclass.extend({
 		});
 	},
 
-	/*
-	 * What a downstream network may request, from its UCI options:
-	 * 'none' (querier only), 'all' (no filter), 'channels' (whitelist =
-	 * the networks of the channel list) or 'custom'.
-	 */
 	policyOf: function(direction, whitelist, blacklist, channelNets) {
 		var wl = L.toArray(whitelist).slice().sort(), bl = L.toArray(blacklist);
 		var cn = (channelNets || []).slice().sort();
@@ -146,10 +161,12 @@ return baseclass.extend({
 		return 'custom';
 	},
 
-	/* the /24 networks that hold the channels of a list, for a group whitelist */
+	/* the /24 networks that hold routable channels of a list, for a group whitelist */
 	whitelistFromChannels: function(map) {
 		var nets = {};
 		Object.keys(map || {}).forEach(function(ip) {
+			if (!MCAST.test(ip) || /^224\.0\.0\./.test(ip))
+				return;
 			nets[ip.split('.').slice(0, 3).join('.') + '.0/24'] = true;
 		});
 		return Object.keys(nets).sort();
@@ -164,19 +181,12 @@ return baseclass.extend({
 	},
 
 	/*
-	 * Possible problems in the last 'hours' of the event log. Each issue:
-	 * { level: 'warn'|'info', ts, text }. Rules:
-	 *  - a stream stopped and was asked for again on the same interface
-	 *    within 60 s: viewers most likely saw a black screen
-	 *  - a device timed out but joined the same stream again within 120 s:
-	 *    it was still watching but its reports did not arrive
-	 *  - the proxy started more than once
+	 * Possible problems in the last 'hours' of the event log.
 	 */
 	analyze: function(events, names, channels, hours) {
 		var self = this, issues = [], since = Date.now() - (hours || 24) * 3600e3;
 		var ev = events.filter(function(e) { return Date.parse(e.ts) >= since; });
-		var dev = function(ip) { return names[ip] || ip; };
-		/* with several networks, say which one */
+		var dev = function(ip) { return (ip && names && names[ip]) || ip || '?'; };
 		var nets = {};
 		ev.forEach(function(e) {
 			if ((e.ev == 'join' || e.ev == 'forward_start') && e['if'])
@@ -192,15 +202,28 @@ return baseclass.extend({
 
 		ev.forEach(function(e, i) {
 			var t = Date.parse(e.ts);
-			if (e.ev == 'forward_stop') {
+			if (e.ev == 'forward_stop' && e.reason !== 'config_reload') {
 				for (var j = i + 1; j < ev.length; j++) {
 					var f = ev[j], dt = (Date.parse(f.ts) - t) / 1000;
 					if (dt > 60)
 						break;
 					if ((f.ev == 'forward_start' || f.ev == 'join') && f.group == e.group && f['if'] == e['if']) {
-						issues.push({ level: 'warn', ts: e.ts, text:
-							_('%s stopped (%s) and %s asked for it again %d s later: a viewer probably saw a black screen').format(
-								self.channelText(e.group, channels), REASON[e.reason] || e.reason, dev(f.host), Math.round(dt)) + where(e) });
+						/* Skip normal channel surfing (host left, watched another channel, then zapped back) */
+						var surfed = false;
+						if (e.reason === 'fast_leave' || (e.reason === 'no_answer' && e.host === f.host)) {
+							for (var z = Math.max(0, i - 10); z < j; z++) {
+								var m = ev[z];
+								if ((m.ev === 'join' || m.ev === 'forward_start') && m.host === f.host && m.group && m.group !== e.group) {
+									surfed = true;
+									break;
+								}
+							}
+						}
+						if (!surfed) {
+							issues.push({ level: 'warn', ts: e.ts, text:
+								_('%s stopped (%s) and %s asked for it again %d s later: a viewer probably saw a black screen').format(
+									self.channelText(e.group, channels), REASON[e.reason] || e.reason, dev(f.host), Math.round(dt)) + where(e) });
+						}
 						break;
 					}
 				}
@@ -230,7 +253,7 @@ return baseclass.extend({
 					var g = ev[k], dk = (Date.parse(g.ts) - t) / 1000;
 					if (dk > 120)
 						break;
-					if (g.ev == 'join' && g.host == e.host && g.group == e.group) {
+					if (g.ev == 'join' && g.host == e.host && g.group == e.group && g['if'] == e['if']) {
 						issues.push({ level: 'warn', ts: e.ts, text:
 							_('%s timed out on %s but joined again %d s later: its reports are getting lost (Wi-Fi, switch or a busy device)').format(
 								dev(e.host), self.channelText(e.group, channels), Math.round(dk)) + where(e) });
@@ -253,23 +276,23 @@ return baseclass.extend({
 		var starts = ev.filter(function(e) { return e.ev == 'start'; });
 		if (starts.length > 1)
 			issues.push({ level: 'info', ts: starts[starts.length - 1].ts, text:
-				_('The proxy started %d times (settings saved, interface changes or restarts); every restart briefly interrupts streams').format(starts.length) });
+				_('The proxy started %d times; every full restart briefly interrupts streams').format(starts.length) });
 
-		return issues.sort(function(a, b) { return a.ts < b.ts ? 1 : -1; });
+		return issues.sort(function(a, b) { return a.ts < b.ts ? 1 : (a.ts > b.ts ? -1 : 0); });
 	},
 
 	issueBox: function(issues, hours, max) {
 		var self = this;
 		if (!issues.length)
 			return E('div', { 'class': 'alert-message notice', 'style': 'margin-bottom:1em' },
-				_('No problems found in the last %d hours.').format(hours));
+				[ _('No problems found in the last %d hours.').format(hours) ]);
 		var list = issues.slice(0, max || 20);
 		return E('div', { 'class': 'alert-message warning', 'style': 'margin-bottom:1em' }, [
-			E('strong', {}, _('%d possible problem(s) in the last %d hours').format(issues.length, hours)),
+			E('strong', {}, [ _('%d possible problem(s) in the last %d hours').format(issues.length, hours) ]),
 			E('ul', { 'style': 'margin:.5em 0 0 1.2em' }, list.map(function(i) {
-				return E('li', {}, [ E('span', { 'style': 'opacity:.7' }, self.localTime(i.ts) + ' '), i.text ]);
+				return E('li', {}, [ E('span', { 'style': 'opacity:.7' }, [ self.localTime(i.ts) + ' ' ]), i.text ]);
 			})),
-			issues.length > list.length ? E('em', {}, _('and %d more').format(issues.length - list.length)) : ''
+			issues.length > list.length ? E('em', {}, [ _('and %d more').format(issues.length - list.length) ]) : ''
 		]);
 	}
 });
