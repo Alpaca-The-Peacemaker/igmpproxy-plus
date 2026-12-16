@@ -131,8 +131,8 @@ def main():
     problems, procs = [], []
     setup()
     try:
-        ns("rtr", "ip addr add 10.0.2.10/24 dev br0")
         ns("rtr", "ip addr del 10.0.2.1/24 dev br0")
+        ns("rtr", "ip addr add 10.0.2.10/24 dev br0")
         for n in ("rx1", "rx2", "rx3"):
             ns(n, "ip route replace default via 10.0.2.10")
 
