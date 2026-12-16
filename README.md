@@ -23,6 +23,7 @@ igmpproxy-plus is a drop-in replacement for the standard `igmpproxy` on **OpenWr
 - **Fewer streams at once** on your Wi-Fi, switch and internet line while you zap.
 - **Works with every device**: IGMPv1, v2 and v3, alone or mixed, and several devices on the
   same stream at once.
+- **Zero-downtime live reload:** changing settings in OpenWrt or OPNsense reloads in place (~20 ms) without dropping active TV streams.
 - **Settings and a live status page** in the router's web interface: who is watching which
   channel, and when each stream will stop.
 - **Your existing settings keep working.** It reads the same configuration file.
@@ -46,6 +47,13 @@ behaves today. So rather than asking the igmpproxy project to rewrite its core, 
 is a separate package you can install *instead of* igmpproxy, and remove again at any time.
 igmpproxy itself stays exactly as it is.
 
+### What's new in 1.7.0
+
+- **Zero-downtime live reload (`SIGHUP` / `-R`)**: clicking **Apply** in OpenWrt or OPNsense reloads settings in place without restarting the daemon or interrupting active TVs. Invalid configs are rejected safely while streams keep running.
+- **OPNsense / FreeBSD fixes & UI**: replaced `SIOCGIFCONF` with `getifaddrs()` (fixing `querier`-mode groups, IP aliases and CARP VIPs), added Event Log settings, `grouptimeout` on `querier` interfaces, querier-group tables, refusal alerts, interface filtering and JSONL download.
+- **Upstream flood & DoS protection**: unsolicited upstream multicast (`IGMPMSG_NOCACHE`) is capped to 64 passive entries (30 s TTL) and auto-evicted on LAN joins, so upstream scans can never block TV channel changes.
+- **Protocol & security hardening**: incoming IGMP checksum verification, non-canonical CIDR masking (`239.1.1.1/24`), IGMPv3 `auxwords` / `IS_IN({})` / `BLOCK_OLD_SOURCES` fixes, 3-router querier election, LuCI XSS & UCI injection hardening, and 64-bit traffic counters.
+
 All credit for the foundation goes to the igmpproxy authors, see [Credits](#credits).
 
 ## Install
@@ -61,7 +69,7 @@ current setup first, keeps your settings, and **rolls back on its own** if anyth
 | Web pages afterwards | Services → **IGMP Proxy** | Services → **IGMP Proxy Plus** |
 | Install | [one line ↓](#openwrt) | [one line ↓](#opnsense) |
 
-Your TVs may pause for a second or two while the proxy restarts.
+Your TVs may pause for a second or two during the initial install while the proxy switches over; afterwards, saving settings reloads live with no interruption.
 
 ### OpenWrt
 
@@ -310,7 +318,7 @@ more than a few hours.
 `forward_stop` (with `reason`: `fast_leave`, `no_answer` or `timeout`), `host_timeout`,
 `compat_v2`, `upstream_join`, `upstream_leave`, `first_packet`, `stream_stalled`,
 `stream_resumed`, `querier_lost`, `querier_resumed`, `group_limit`, `device_limit`,
-`fastleave_downgraded`, `query` and `exit`. On querier interfaces
+`fastleave_downgraded`, `reload`, `reload_failed`, `query` and `exit`. On querier interfaces
 `join`, `report` and `leave` carry `"role":"querier"`. Times are UTC.
 
 **A device I did not expect (a robot vacuum, a TV, a speaker) shows up in the list. Why?**
@@ -333,8 +341,8 @@ multicast at all.
 
 **Does it work with my TV box?**
 Yes. igmpproxy-plus supports IGMPv1, v2 and v3 devices, alone and mixed on the same network.
-Every release is tested against 54 combinations of device versions, settings and multi-device cases
-(`tools/compat-test.py`), and it runs on a real router with IGMPv2 IPTV boxes.
+Every release is tested against 66 combinations of device versions, settings and multi-device cases
+(`tools/compat-test.py`), plus live-reload, flood-limit and installer regression suites, and it runs on real OpenWrt and OPNsense routers.
 
 **Will my current settings be lost?**
 No. It reads the same `/etc/config/igmpproxy` as igmpproxy, and the installer backs it up
@@ -418,6 +426,7 @@ from a powered-off one, so it is kept until the membership timeout).
 | Link-local groups (224.0.0.x, e.g. mDNS) are joined upstream. | Link-local groups are never proxied; SSDP is kept local unless enabled. |
 | No status output. | Live JSON group table: `igmpproxy -S`, and the status pages in LuCI and OPNsense. |
 | — | `upstreamleavedelay`: stays joined upstream for a while, so switching back to a channel is instant. |
+| — | Zero-downtime `SIGHUP` / `-R` live reload without dropping active streams. |
 | — | Upstream IGMP version can be forced (v2/v3) from the UI. |
 
 **Fast leave modes**
@@ -480,13 +489,15 @@ last member interval replaces the old 10 s.
 sudo ./src/igmpproxy -t igmpproxy.conf        # config check
 sudo ./src/igmpproxy -d -v -v igmpproxy.conf   # foreground with debug logging
 sudo ./src/igmpproxy -S                        # live group table (JSON)
+sudo ./src/igmpproxy -R                        # zero-downtime config reload (SIGHUP)
 ```
 
 **Tests** (Linux, root; they use network namespaces)
 
 ```sh
 sudo python3 tools/nstest.py ./src/igmpproxy plus-auto "fastleave auto"   # leave times
-sudo python3 tools/compat-test.py ./src/igmpproxy                         # IGMPv1/v2/v3 matrix
+sudo python3 tools/regression-test.py ./src/igmpproxy                     # live reload, RFC & DoS regressions
+sudo python3 tools/compat-test.py ./src/igmpproxy                         # 66-case IGMPv1/v2/v3 matrix
 sudo python3 tools/linklocal-test.py ./src/igmpproxy                      # 224.0.0.x never proxied
 sudo python3 tools/robustness-test.py ./src/igmpproxy                     # status clients that hang up
 sudo sh tools/test-installer.sh                                           # installer, throwaway box only
@@ -507,7 +518,7 @@ echo "src-link igmpplus $PWD/igmpproxy-plus/openwrt" >> feeds.conf.default
 make package/igmpproxy-plus/compile package/luci-app-igmpproxy-plus/compile V=s
 ```
 
-**OPNsense** (FreeBSD build host with the same major version as OPNsense; not tested yet):
+**OPNsense** (FreeBSD build host with the same major version as OPNsense; built and verified on FreeBSD 14.3 and 15.1 in CI and tested on OPNsense 26.7):
 
 ```sh
 cp -r opnsense/port/net/igmpproxy-plus /usr/ports/net/
@@ -532,6 +543,5 @@ docs/                                 illustrations and plans
 
 ## Roadmap
 
-- OPNsense: test on real hardware, then drop the beta label
 - Official OpenWrt and OPNsense package submission
 - Source-specific multicast (RFC 4605 source filtering), only if someone needs it
