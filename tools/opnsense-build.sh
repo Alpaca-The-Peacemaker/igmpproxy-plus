@@ -59,7 +59,6 @@ abi: "$ABI"
 licenselogic: single
 licenses: [ "GPLv2+" ]
 categories: [ "net" ]
-conflicts: [ "igmpproxy" ]
 desc: <<EOD
 $(cat "$REPO/opnsense/port/net/igmpproxy-plus/pkg-descr")
 EOD
@@ -109,7 +108,6 @@ abi: "FreeBSD:*:*"
 licenselogic: single
 licenses: [ "BSD2CLAUSE" ]
 categories: [ "net" ]
-conflicts: [ "os-igmp-proxy" ]
 deps: { igmpproxy-plus: { version: "$DAEMON_VER", origin: "net/igmpproxy-plus" } }
 annotations $VERSION_JSON
 desc: <<EOD
